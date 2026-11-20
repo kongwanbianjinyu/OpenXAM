@@ -95,6 +95,7 @@ Hydra does not change the working directory in this project (`hydra.job.chdir=fa
 | Models, backbones, LoRA, and losses | [Model configuration](models.md) | [模型配置](models_zh.md) |
 | Data, training, logging, and evaluation | [Training configuration](training.md) | [训练配置](training_zh.md) |
 | Throughput, memory, and inference latency | [Efficiency configuration](efficiency.md) | [效率配置](efficiency_zh.md) |
+| Future signals and action-free video | [Signals](signals.md) | [未来信号](signals_zh.md) |
 
 Benchmark installation, task selection, and result-resume behavior are covered by the [LIBERO](../benchmark/libero.md), [LIBERO-Plus](../benchmark/libero_plus.md), and [RoboTwin](../benchmark/robotwin.md) guides.
 

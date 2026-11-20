@@ -95,6 +95,7 @@ python experiments/libero_plus/run_libero_plus_manager.py \
 | 模型、backbone、LoRA 和损失 | [Model configuration](models.md) | [模型配置](models_zh.md) |
 | 数据、训练、日志和评测 | [Training configuration](training.md) | [训练配置](training_zh.md) |
 | 吞吐、显存和推理延迟 | [Efficiency configuration](efficiency.md) | [效率配置](efficiency_zh.md) |
+| 未来信号和无动作视频 | [Signals](signals.md) | [未来信号](signals_zh.md) |
 
 Benchmark 安装、任务选择和断点续评请参阅 [LIBERO](../benchmark/libero_zh.md)、[LIBERO-Plus](../benchmark/libero_plus_zh.md) 和 [RoboTwin](../benchmark/robotwin_zh.md) 指南。
 

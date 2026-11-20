@@ -8,6 +8,19 @@
 
 > **状态：早期。** 代码从 [EasyWAM](https://github.com/OpenMOSS/EasyWAM) 的 `d7c7c5a` 提交出发。下面列的模型都来自 EasyWAM，在本仓库里还没有重跑过。让 X 可以配置的多塔核心正在 `src/openxam/core` 里搭建：配置已经能编译，EasyWAM 的五种结构（MoT、MoT-Joint、MoT-IDM、Unified、Hidden）在小的随机模型上都和旧类完全一致，权重和训练器也接上了。用 `task=libero_xam_<结构>_wan22` 运行，结构是 `fastwam`、`mot_joint`、`mot_idm`、`unified` 或 `hidden`。MoT 用 EasyWAM 发布的 LIBERO 权重在 GPU 上也和旧类一致，能走 LIBERO 评测；另外四种结构还没用真实权重试过。基准实验正在开始，谁在跑什么见下面的[进展](#进展)。
 
+## 用来做什么
+
+已发表的 VLA 和 WAM 同时在好几处不一样：骨干、对未来预测什么、多少数据带动作、推理时算多少。OpenXAM 要做到只改其中一处、其余不动，并把结果汇成一张别人可以往里加一行的表。
+
+| 轴 | 选择 | 在哪里设置 |
+| --- | --- | --- |
+| 骨干 | 视频模型、视觉语言模型 | `towers` |
+| 未来信号 | 没有、未来视频、之后某一帧的特征或像素 | `losses` |
+| 带动作的示范 | 全部，或一部分带动作、其余作为无动作视频 | 数据集的 `action_label_fraction` |
+| 推理预算 | 直接出动作，或先想象未来；各多少步 | `infer` |
+
+这张表里视频骨干的一侧现在就能训练。还缺的是视觉语言塔，见[进展](#进展)。
+
 ## 设计
 
 一个模型将由四项设置决定，而不是一个类：
@@ -72,6 +85,7 @@ python tests/test_parity_mot.py         # 需要 PyTorch
 python tests/test_parity_structures.py  # 需要 PyTorch
 python tests/test_trainer_smoke.py      # 需要 PyTorch 和 Accelerate
 python tests/test_hydra_configs.py      # 需要 Hydra
+python tests/test_signals.py            # 需要 PyTorch
 ```
 
 ## 文档
@@ -82,6 +96,7 @@ python tests/test_hydra_configs.py      # 需要 Hydra
 | 训练数据 | [索引](docs/instructions/data/README_zh.md) | [Index](docs/instructions/data/README.md) |
 | 基准 | [索引](docs/instructions/benchmark/README_zh.md) | [Index](docs/instructions/benchmark/README.md) |
 | 配置 | [索引](docs/instructions/config/README_zh.md) | [Index](docs/instructions/config/README.md) |
+| 未来信号和无动作视频 | [Guide](docs/instructions/config/signals.md) | [说明](docs/instructions/config/signals_zh.md) |
 | 实验计划 | [计划](docs/experiments_zh.md) | [Plan](docs/experiments.md) |
 
 ## 目录结构

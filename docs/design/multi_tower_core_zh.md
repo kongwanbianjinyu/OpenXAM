@@ -496,6 +496,7 @@ plans = plan_infer(spec, "act")                           # 每个阶段一份�
 | 读特征的塔排得出先后 | 动作塔读视频塔的特征，视频塔又读动作塔的特征 |
 | 读特征的塔不和被读的塔互相读 | 动作塔既读视频塔第 17 层，又在联合注意力里读视频 |
 | 被读特征的塔在场 | 推理阶段把视频塔的路都设成不存在，动作塔却要读它的特征 |
+| 预测读不到自己的目标 | 未来特征的损失挂在未来视频那一路上，或挂在读得到未来视频的动作路上 |
 
 最后两条能防住一类很难查的错误：代码能跑，分数却莫名其妙地低。
 
@@ -549,3 +550,38 @@ plans = plan_infer(spec, "act")                           # 每个阶段一份�
 - Cosmos 塔。`towers/dit.py` 保留了它的分支，但还没有测试。Unified 和 Hidden 的旧类在解算器那一步前把当前画面的预测清零，用 Wan 的解算器时没有影响，换成 Cosmos 的多步解算器就有。Cosmos 版的 Unified 还要用共享的调度器。
 - FLUX 还在旧类上。
 - VLM 塔的实现细节：K、V 头数和动作塔的对齐，位置编码怎么对齐，Qwen3-VL 把视觉特征注入前几层的做法。
+
+## 10. 未来信号和无动作样本
+
+这两项加在核心上，没有改动上面任何一种结构的结果：不写信号时参数名、损失和采样都和原来一样，原有的对齐测试全部通过。用法见 [未来信号的说明](../instructions/config/signals_zh.md)。
+
+### 未来信号
+
+未来信号是 `losses` 里类型为 `feature` 或 `pixel` 的一项：从某一路的 token 预测一个由未来帧算出的目标。
+
+```text
+losses:
+  - {stream: action, type: flow}
+  - {stream: future, type: flow}
+  - {stream: obs, type: feature, target: future_frames, frames: [-1], encoder: ./checkpoints/dinov2-small, weight: 0.5}
+```
+
+- **目标**（`signals/targets.py`）：把画面变成一组实数 token。`feature` 用冻结的视觉编码器，`pixel` 用低分辨率的画面本身。冻结的编码器放在普通列表里，不进参数表，不进权重，第一批数据到来时才加载。
+- **预测头**（`signals/predictors.py`）：一组可学习的查询，用交叉注意力读这一路的 token。它只需要 token 和宽度，所以在视频塔和以后的 VLM 塔上是同一个模块。
+- **接入点**：`training_loss` 里各塔跑完之后，按 `TowerState.lengths` 从所在塔的序列里切出这一路的 token，交给信号。补齐的帧不计入损失。
+- **存取**：预测头存在权重的 `signals` 下。没有这一项的旧权重照常读取，预测头保持初始值。
+- **训练器**：预测头和 `dit` 一起训练；日志里每个信号多两项，`loss_<名字>` 和 `weighted_loss_<名字>`。
+
+配置检查新增一条：**预测读不到自己的目标**。`ModelSpec.visible(mode)` 沿读取表求出每一路能间接读到的所有路（读别的塔特征的塔，算作读到那座塔的所有路）。信号所在的路如果能到达数据里含目标的路，就报 `leak`，不管那一路带不带噪。这条检查也说明了各结构的差别：FastWAM 的动作路读不到未来，可以挂信号；MoT-Joint 和 Hidden 的动作路读得到，不行；Unified 里当前画面读状态 token、状态 token 读未来，所以没有一路可以挂。要做表征对齐（在带噪的未来 token 上对齐干净特征），写 `may_see_target: true` 跳过这条检查。
+
+### 无动作样本
+
+数据集按 episode 决定哪些保留动作（`data/action_labels.py`：按比例抽，或由文件列出），其余 episode 的样本带 `has_action: False`。`training_loss` 对这些样本：动作换成零，`action_is_pad` 全部置真，所以动作损失不计入它们，标签也不会漏进模型；动作损失改为在有标签的样本上取平均。视频损失和各个信号在所有样本上照常训练。
+
+前提是：仍在这类样本上训练的损失，都读不到动作那一路。`ModelSpec.check_action_free()` 用同一个 `visible` 来判断，第一次遇到无标签样本时检查一次。FastWAM、MoT-Joint、MoT-IDM、Hidden 满足；Unified 和 predict_mix 的未来视频读动作，不满足，会报 `action_free`。它们需要的是一种没有动作路的训练方式，再按批分配样本，这一步还没做。
+
+### 核对到什么程度
+
+`tests/test_signals.py`（CPU，很小的随机塔）：上面两条检查在五种结构上的结果；信号损失等于总损失的增量，梯度传回视频塔；补齐的帧和 `frames` 的选择；权重存取；训练器会训练并记录信号；有无信号时采样出的动作逐位相同；无动作样本不改变视频损失和信号损失，被扣下的动作改了也不影响结果，整批都没有动作时动作塔的梯度为零。
+
+**还没有验证：** 真实权重和 GPU 上的训练；数据集的 `action_label_*` 选项在真实数据上的行为；信号对成功率有没有帮助。VLM 塔还没有，所以"两类骨干挂同一个信号"现在只有视频塔这一半。

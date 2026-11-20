@@ -25,6 +25,7 @@ python tests/test_parity_mot.py
 python tests/test_parity_structures.py
 python tests/test_trainer_smoke.py
 python tests/test_hydra_configs.py
+python tests/test_signals.py
 git diff --check
 ```
 
@@ -65,6 +66,7 @@ python tests/test_parity_mot.py
 python tests/test_parity_structures.py
 python tests/test_trainer_smoke.py
 python tests/test_hydra_configs.py
+python tests/test_signals.py
 git diff --check
 ```
 

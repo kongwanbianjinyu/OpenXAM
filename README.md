@@ -8,6 +8,19 @@ Vision-language-action models (VLAs) and world-action models (WAMs) differ mainl
 
 > **Status: early.** The code started from [EasyWAM](https://github.com/OpenMOSS/EasyWAM) at commit `d7c7c5a`. The models listed below are EasyWAM's and have not been rerun here yet. The multi-tower core that makes X configurable is being built in `src/openxam/core`: configs compile, and all five EasyWAM structures (MoT, MoT-Joint, MoT-IDM, Unified and Hidden) match the EasyWAM classes exactly on small random models, including checkpoints and the trainer. Use `task=libero_xam_<structure>_wan22` to run one, with `fastwam`, `mot_joint`, `mot_idm`, `unified` or `hidden`. MoT also matches its EasyWAM class with EasyWAM's released LIBERO weights on a GPU and runs in the LIBERO evaluator; the other four have not been tried with real weights yet. Benchmark experiments are starting; [Status](#status) shows who runs what.
 
+## What it is for
+
+Published VLAs and WAMs differ in several things at once: the backbone, what they predict about the future, how much of the data has actions, and how much they compute at inference. OpenXAM is built to change one of these while the others stay fixed, and to report the result as one table that others can add a row to.
+
+| Axis | Choices | Where it is set |
+| --- | --- | --- |
+| Backbone | Video model, vision-language model | `towers` |
+| Future signal | None, future video, features or pixels of a later frame | `losses` |
+| Demonstrations with actions | All, or a share with the rest as action-free video | `action_label_fraction` of the dataset |
+| Inference budget | Act directly, or imagine the future first, and for how many steps | `infer` |
+
+The video side of this table can be trained today. The vision-language tower is the missing piece; see [Status](#status).
+
 ## Design
 
 A model will be described by four settings instead of a class:
@@ -54,8 +67,12 @@ Owners keep their rows current. The [experiment plan](docs/experiments.md) expla
 | Cosmos-Predict2.5 and LoRA on the new core | 📋 | | Untested; FLUX.2 stays on the EasyWAM classes |
 | VLM tower and a VLA path | 📋 | | |
 | Given-action video prediction | 📋 | | |
-| More sources: future features, subgoal images, optical flow, text or code plans | 📋 | | |
+| More sources: subgoal images, text or code plans | 📋 | | Future features are a signal, below |
 | Diagnostics: action following, cutting a read at test time | 📋 | | |
+| Future signals: features or pixels of later frames, predicted from any stream that cannot see them | ✅ | | Runs on small models in `tests/test_signals.py`; not run with real weights yet. See [the guide](docs/instructions/config/signals.md) |
+| Action-free video: demonstrations without actions train the video loss and the signals | ✅ | | Same; the dataset options have not run on real data |
+| The prediction of a signal read by the action tower at inference | 📋 | | |
+| More targets: video latents, depth, optical flow, point tracks, latent actions | 📋 | | One class each, see [the guide](docs/instructions/config/signals.md#add-a-target) |
 
 ### Experiments
 
@@ -102,6 +119,7 @@ python tests/test_parity_mot.py         # needs PyTorch
 python tests/test_parity_structures.py  # needs PyTorch
 python tests/test_trainer_smoke.py      # needs PyTorch and Accelerate
 python tests/test_hydra_configs.py      # needs Hydra
+python tests/test_signals.py            # needs PyTorch
 ```
 
 ## Documentation
@@ -112,6 +130,7 @@ python tests/test_hydra_configs.py      # needs Hydra
 | Training data | [Index](docs/instructions/data/README.md) | [索引](docs/instructions/data/README_zh.md) |
 | Benchmarks | [Index](docs/instructions/benchmark/README.md) | [索引](docs/instructions/benchmark/README_zh.md) |
 | Configuration | [Index](docs/instructions/config/README.md) | [索引](docs/instructions/config/README_zh.md) |
+| Future signals and action-free video | [Guide](docs/instructions/config/signals.md) | [说明](docs/instructions/config/signals_zh.md) |
 | Experiment plan | [Plan](docs/experiments.md) | [计划](docs/experiments_zh.md) |
 
 ## Repository layout
