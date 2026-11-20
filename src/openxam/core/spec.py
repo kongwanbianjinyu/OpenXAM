@@ -25,8 +25,13 @@ TRAIN_POLICIES = ("full", "lora", "frozen")
 FLOW = "flow"
 MASKED = "masked"
 FEATURE = "feature"
-LOSS_TYPES = (FLOW, MASKED, FEATURE)
+PIXEL = "pixel"
+LOSS_TYPES = (FLOW, MASKED, FEATURE, PIXEL)
 NOISE_LOSSES = (FLOW, MASKED)
+# Future signals: a quantity computed from the data is predicted from the tokens of a stream.
+SIGNAL_LOSSES = (FEATURE, PIXEL)
+SIGNAL_TARGETS = ("future_frames",)
+ACTION_DATA = "action"
 
 CLEAN = "clean"
 NOISY = "noisy"
@@ -311,6 +316,21 @@ class LossSpec:
             options=options,
         )
 
+    @property
+    def is_signal(self) -> bool:
+        return self.type in SIGNAL_LOSSES
+
+    @property
+    def label(self) -> str:
+        """The name this loss is logged and saved under."""
+        return str(self.options.get("name", f"{self.type}_{self.stream}"))
+
+    @property
+    def frames(self) -> tuple:
+        """Which frames of the clip a signal predicts. Frame 0 is the current one; -1 is the last."""
+        frames = self.options.get("frames", (-1,))
+        return tuple(frames) if isinstance(frames, (list, tuple)) else (frames,)
+
 
 def _agrees(inference_state: str, training_state: str) -> bool:
     """Whether a stream at inference is in a state training has shown the model."""
@@ -553,6 +573,32 @@ class ModelSpec:
                         problems.append(Problem("mode", f"{where}: {stream} reads nothing"))
         return problems
 
+    def visible(self, mode: TrainMode) -> dict[str, frozenset]:
+        """For every live stream of a training mode, the streams it can draw information from.
+
+        A stream sees itself, the streams it reads, and what those read in turn, since
+        information moves one read further with every layer. A tower that reads the features
+        of another tower sees every live stream of that tower.
+        """
+        live = [stream for stream in self.token_streams if mode.state(stream) != ABSENT]
+        rows = self.rows(mode.reads)
+        direct = {stream: {read.source for read in rows[stream] if read.source in live} for stream in live}
+        for reader, read in self.feature_reads.items():
+            sources = {stream for stream in live if self.streams[stream].tower == read.source}
+            for stream in live:
+                if self.streams[stream].tower == reader:
+                    direct[stream] |= sources
+        seen = {}
+        for stream in live:
+            found, frontier = {stream}, [stream]
+            while frontier:
+                for source in direct[frontier.pop()]:
+                    if source not in found:
+                        found.add(source)
+                        frontier.append(source)
+            seen[stream] = frozenset(found)
+        return seen
+
     def _check_losses(self) -> list[Problem]:
         problems = []
         noisy_in_training = set()
@@ -563,8 +609,79 @@ class ModelSpec:
                 problems.append(
                     Problem("loss", f"losses: {loss.type} loss on {loss.stream}, which no training mode adds noise to")
                 )
-            if loss.type == FEATURE and "target" not in loss.options:
-                problems.append(Problem("loss", f"losses: feature loss on {loss.stream} needs `target`"))
+        problems.extend(self._check_signals())
+        return problems
+
+    def _check_signals(self) -> list[Problem]:
+        """Future signals: each predicts a quantity of the data from the tokens of one stream."""
+        problems = []
+        signals = [loss for loss in self.losses if loss.is_signal]
+        labels = [loss.label for loss in signals]
+        for label in sorted({label for label in labels if labels.count(label) > 1}):
+            problems.append(Problem("signal", f"losses: two signals are named {label!r}; give each a `name`"))
+        for loss in signals:
+            where = f"losses: {loss.label}"
+            if not loss.label.replace("_", "a").isalnum():
+                problems.append(Problem("signal", f"{where}: a signal name uses letters, digits and underscores only"))
+            target = loss.options.get("target")
+            if target is None:
+                problems.append(Problem("loss", f"losses: {loss.type} loss on {loss.stream} needs `target`"))
+                continue
+            if target not in SIGNAL_TARGETS:
+                problems.append(Problem("signal", f"{where}: unknown target {target!r}; available: {list(SIGNAL_TARGETS)}"))
+                continue
+            if loss.type == FEATURE and "encoder" not in loss.options:
+                problems.append(Problem("signal", f"{where}: a feature signal needs `encoder`"))
+            bad = [f for f in loss.frames if isinstance(f, bool) or not isinstance(f, int) or f == 0]
+            if bad or not loss.frames:
+                problems.append(
+                    Problem("signal", f"{where}: `frames` lists future frames of the clip, such as [-1] or [4, 8]; got {list(loss.frames)}")
+                )
+            modes = [mode for mode in self.train if mode.state(loss.stream) != ABSENT]
+            if not modes:
+                problems.append(Problem("signal", f"{where}: {loss.stream} is absent in every training mode"))
+            if loss.options.get("may_see_target", False):
+                continue
+            for mode in modes:
+                leaks = sorted(
+                    stream for stream in self.visible(mode)[loss.stream] if target in self.streams[stream].data
+                )
+                if leaks:
+                    problems.append(
+                        Problem(
+                            "leak",
+                            f"{where}: predicts {target} from {loss.stream}, which in train.{mode.name} can see "
+                            f"them through {leaks}. A prediction must not read its target. Read it from a stream "
+                            "that sees only the present, or set `may_see_target: true` to align tokens that hold "
+                            "the noisy target with its clean features.",
+                        )
+                    )
+        return problems
+
+    def check_action_free(self) -> list[Problem]:
+        """What stops this model from training on samples without actions.
+
+        Such a sample keeps every loss except those on action streams, and its action tokens
+        hold nothing. A stream whose loss it still trains must therefore not see an action
+        stream. A model in which the future reads the action needs a training mode without
+        the action stream instead.
+        """
+        action_streams = {name for name in self.token_streams if ACTION_DATA in self.streams[name].data}
+        problems = []
+        for mode in self.train:
+            seen = self.visible(mode)
+            for loss in self.losses:
+                if loss.stream in action_streams or loss.stream not in seen:
+                    continue
+                read = sorted(seen[loss.stream] & action_streams)
+                if read:
+                    problems.append(
+                        Problem(
+                            "action_free",
+                            f"train.{mode.name}: the {loss.type} loss on {loss.stream} also trains on samples without "
+                            f"actions, but {loss.stream} can see {read}, which is empty for them",
+                        )
+                    )
         return problems
 
     def _check_stages(self) -> list[Problem]:

@@ -1,0 +1,43 @@
+# FastWAM on Wan2.2 with a future signal: the tokens of the current frame also predict the
+# features of the last frame of the clip. The current frame reads only itself, so the
+# prediction cannot see its target. The same loss entry attaches to the prompt stream of a
+# vision-language tower, which is what makes the two backbones comparable.
+towers:
+  video:  {kind: wan22, train: full, context: [text], noise_first_frame: true}
+  action: {kind: action_dit, hidden_dim: 1024, init: from_video, train: full, context: [text]}
+
+streams:
+  text:   {encoder: umt5}
+  obs:    {tower: video,  data: first_frame}
+  future: {tower: video,  data: future_frames}
+  action: {tower: action, data: action}
+  state:  {tower: action, data: proprio}
+
+reads:
+  obs:    [obs]
+  future: [obs, future]
+  action: [obs, action, state]
+  state:  [obs, action, state]
+
+train:
+  - {name: joint, noisy: [future, action]}
+
+infer:
+  act:
+    - {denoise: [action], absent: [future], steps: 10}
+  act_and_imagine:
+    - {denoise: [future, action], steps: 10}
+
+losses:
+  - {stream: action, type: flow, weight: 1.0}
+  - {stream: future, type: flow, weight: 1.0}
+  - stream: obs                # the tokens the prediction is read from
+    type: feature              # patch features from a frozen encoder; `pixel` needs no encoder
+    name: future_dino
+    target: future_frames
+    frames: [-1]               # the last frame of the clip
+    encoder: ./checkpoints/dinov2-small
+    grid: 4                    # 4 x 4 target tokens per frame
+    metric: cosine
+    weight: 0.5
+    training_only: true

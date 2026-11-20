@@ -7,6 +7,7 @@ from .lerobot.lerobot_dataset import LeRobotDatasetMetadata, MultiLeRobotDataset
 
 import os
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from openxam.data.action_labels import ActionLabels
 from openxam.utils.logging_config import get_logger
 from .processors.base_processor import BaseProcessor
 from .resources import reuse_during_construction, shared_resource
@@ -55,6 +56,10 @@ class BaseLerobotDataset(torch.utils.data.Dataset):
 
         global_sample_stride: int = 1,
         image_obs_indices: Optional[Sequence[int]] = None,
+
+        action_label_fraction: Optional[float] = None,
+        action_label_seed: int = 0,
+        action_label_file: Optional[str] = None,
     ):
         assert len(dataset_dirs) > 0, "At least one dataset directory is required"
         assert past_action_size == 0
@@ -123,6 +128,9 @@ class BaseLerobotDataset(torch.utils.data.Dataset):
                     episodes.update({meta.repo_id: [episode_indices[i] for i in range(split_idx)]})
                 else:
                     episodes.update({meta.repo_id: [episode_indices[i] for i in range(split_idx, meta.total_episodes)]})
+
+        # Episodes whose actions are withheld give action-free video; None keeps every action.
+        self.action_labels = ActionLabels.build(episodes, action_label_fraction, action_label_seed, action_label_file)
 
         self.multi_dataset = MultiLeRobotDataset(
             dataset_dirs=self.dataset_dirs,
@@ -249,6 +257,11 @@ class BaseLerobotDataset(torch.utils.data.Dataset):
 
         if self.processor is not None:
             sample = self.processor.preprocess(sample)
+
+        if self.action_labels is not None:
+            sample["has_action"] = self.action_labels.has_action(
+                lerobot_sample["dataset_index"], lerobot_sample["episode_index"]
+            )
 
         return sample
 

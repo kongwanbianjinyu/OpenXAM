@@ -31,12 +31,13 @@ from openxam.model.helpers.batching import (
     decode_video_batch,
     validate_batch_inputs,
 )
+from openxam.signals import build_signals
 from openxam.towers.base import Context, Tower, TowerState
 from openxam.utils.logging_config import get_logger
 
 from .driver import attention_structure, run_layers
 from .plan import Plan, Segment, plan_infer, plan_train, sample_weights
-from .spec import FLOW, HOLD, NOISY, ContextRead, ModelSpec
+from .spec import ACTION_DATA, FLOW, HOLD, NOISY, ContextRead, ModelSpec, SpecError
 
 logger = get_logger(__name__)
 
@@ -123,6 +124,9 @@ class XAMModel(nn.Module):
         self.tokenizer = tokenizer
         self.state_encoder = getattr(action, "state_encoder", None) if mixed else None
         self.towers = nn.ModuleDict(dict(towers))
+        # Future signals. Registered last, so a spec without them has the parameters it had before.
+        self.signals = build_signals(spec, {name: tower.num_heads * tower.head_dim for name, tower in towers.items()})
+        self._action_free_checked = False
 
         self.backbone_name = backbone_name or getattr(self.video_dit, "backbone_name", None)
         self.model_variant = model_variant
@@ -188,10 +192,47 @@ class XAMModel(nn.Module):
         kv_cache = tower.dit.build_cross_attention_kv_cache(projected) if reuse_kv else None
         return Context(projected, prepare_key_padding_mask(mask), True, kv_cache)
 
+    def _withhold_actions(self, sample: Mapping[str, Any]) -> tuple[Mapping[str, Any], Optional[Tensor]]:
+        """Blank the actions of samples marked ``has_action: False``.
+
+        Such a sample is action-free video. Its actions become zeros and every step of them
+        counts as padding, so the action loss leaves it out and no label can leak. Returns the
+        sample to train on and, when some actions were withheld, which samples kept theirs.
+        """
+        has_action = sample.get("has_action")
+        if has_action is None or bool(has_action.all()):
+            return sample, None
+        if not self._action_free_checked:
+            problems = self.spec.check_action_free()
+            if problems:
+                raise SpecError(problems)
+            self._action_free_checked = True
+        keep = has_action.to(dtype=torch.bool).view(-1)
+        action = sample["action"].clone()
+        action[~keep.to(action.device)] = 0
+        pad = sample.get("action_is_pad")
+        pad = torch.zeros(action.shape[:2], dtype=torch.bool) if pad is None else pad.clone().to(dtype=torch.bool)
+        pad[~keep.to(pad.device)] = True
+        return {**sample, "action": action, "action_is_pad": pad}, keep
+
+    @staticmethod
+    def _stream_tokens(plan: Plan, tower: str, stream: str, tokens: Tensor, state: TowerState) -> Tensor:
+        """The tokens of one stream, cut out of the sequence of its tower."""
+        start = 0
+        for name in plan.streams:
+            if plan.towers[name] != tower:
+                continue
+            length = int(state.lengths.get(name, 0))
+            if name == stream:
+                return tokens[:, start : start + length]
+            start += length
+        raise ValueError(f"Stream {stream!r} has no tokens in tower {tower!r}.")
+
     def training_loss(self, sample: Mapping[str, Any]) -> tuple[Tensor, dict[str, Tensor]]:
         plan = self._next_plan()
         towers = self._towers_of(plan.active_towers)
         text = self._training_context(sample)
+        sample, labeled = self._withhold_actions(sample)
 
         batches = {name: tower.prepare(sample) for name, tower in towers.items()}
         timesteps: dict = {}
@@ -222,16 +263,27 @@ class XAMModel(nn.Module):
         total: Optional[Tensor] = None
         logs: dict[str, Tensor] = {}
         for loss in self.spec.losses:
-            if loss.type != FLOW:
+            if loss.is_signal:
+                if loss.stream not in plan.streams:
+                    continue
+                name = plan.towers[loss.stream]
+                read = self._stream_tokens(plan, name, loss.stream, tokens[name], states[name])
+                value = self.signals[loss.label](read, sample["video"], sample.get("image_is_pad"))
+                label = loss.label
+            elif loss.type != FLOW:
                 raise NotImplementedError(f"Loss type {loss.type!r} is not implemented yet.")
-            if plan.states.get(loss.stream) != NOISY:
-                continue
-            name = plan.towers[loss.stream]
-            prediction = towers[name].readout(loss.stream, tokens[name], states[name])
-            value = towers[name].flow_loss(loss.stream, prediction, batches[name])
+            else:
+                if plan.states.get(loss.stream) != NOISY:
+                    continue
+                name = plan.towers[loss.stream]
+                prediction = towers[name].readout(loss.stream, tokens[name], states[name])
+                value = towers[name].flow_loss(loss.stream, prediction, batches[name])
+                if labeled is not None and ACTION_DATA in self.spec.streams[loss.stream].data and bool(labeled.any()):
+                    # The loss averaged over the whole batch; average over the samples that have actions.
+                    value = value * (labeled.numel() / int(labeled.sum()))
+                label = LOG_NAMES.get(loss.stream, loss.stream)
             weighted = value * loss.weight
             total = weighted if total is None else total + weighted
-            label = LOG_NAMES.get(loss.stream, loss.stream)
             logs[f"loss_{label}"] = value.detach()
             logs[f"weighted_loss_{label}"] = weighted.detach()
         return total, logs
@@ -667,6 +719,8 @@ class XAMModel(nn.Module):
                 payload["model_variant"] = self.model_variant
                 if self.state_encoder is not None:
                     payload["state_encoder"] = self.state_encoder.state_dict()
+        if len(self.signals) > 0:
+            payload["signals"] = self.signals.state_dict()
         payload["state_position"] = self.state_position
         payload["action_config"] = policy_action_config(self)
         if optimizer is not None:
@@ -705,6 +759,12 @@ class XAMModel(nn.Module):
                 self.state_encoder.load_state_dict(payload["state_encoder"], strict=True)
             else:
                 logger.warning("Checkpoint has no `state_encoder` weights; keeping current ones.")
+
+        if len(self.signals) > 0:
+            if "signals" in payload:
+                self.signals.load_state_dict(payload["signals"], strict=True)
+            else:
+                logger.warning("Checkpoint has no `signals` weights; the signal predictors keep their initial ones.")
 
         if optimizer is not None and "optimizer" in payload:
             optimizer.load_state_dict(payload["optimizer"])

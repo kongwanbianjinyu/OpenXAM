@@ -530,6 +530,10 @@ class EasyWAMTrainer:
         if state_encoder is not None:
             state_encoder.train()
             state_encoder.requires_grad_(True)
+        signals = getattr(model, "signals", None)  # predictors of future signals
+        if signals is not None and len(signals) > 0:
+            signals.train()
+            signals.requires_grad_(True)
 
     @staticmethod
     def _to_batched_eval_sample(sample: dict) -> dict:
@@ -962,6 +966,14 @@ class EasyWAMTrainer:
             state_file,
         )
 
+    def _train_metric_keys(self) -> tuple:
+        """The losses that are averaged and logged: the fixed ones, then one pair per future signal."""
+        keys = ["loss", "loss_action", "loss_video", "weighted_loss_action", "weighted_loss_video"]
+        signals = getattr(self.accelerator.unwrap_model(self.model), "signals", None)
+        for name in signals or ():
+            keys += [f"loss_{name}", f"weighted_loss_{name}"]
+        return tuple(keys)
+
     def _accumulate_train_interval(
         self,
         loss: torch.Tensor,
@@ -972,13 +984,7 @@ class EasyWAMTrainer:
     ) -> None:
         metric_values = []
         metric_counts = []
-        metric_keys = (
-            "loss",
-            "loss_action",
-            "loss_video",
-            "weighted_loss_action",
-            "weighted_loss_video",
-        )
+        metric_keys = self._train_metric_keys()
         for key in metric_keys:
             value = loss if key == "loss" else loss_dict.get(key)
             if value is None:
@@ -1033,16 +1039,10 @@ class EasyWAMTrainer:
         )
         global_stats = gathered.sum(dim=0)
 
-        num_loss_metrics = 5
+        names = tuple(f"{key}_avg" for key in self._train_metric_keys())
+        num_loss_metrics = len(names)
         loss_sums = global_stats[:num_loss_metrics]
         loss_counts = global_stats[num_loss_metrics : 2 * num_loss_metrics]
-        names = (
-            "loss_avg",
-            "loss_action_avg",
-            "loss_video_avg",
-            "weighted_loss_action_avg",
-            "weighted_loss_video_avg",
-        )
         loss_averages = {
             name: float((value_sum / count.clamp_min(1.0)).item())
             for name, value_sum, count in zip(names, loss_sums, loss_counts)
@@ -1182,6 +1182,19 @@ class EasyWAMTrainer:
                         timing_averages["forward_time"],
                         timing_averages["backward_time"],
                     )
+                    signal_averages = {
+                        name: value
+                        for name, value in loss_averages.items()
+                        if name not in (
+                            "loss_avg",
+                            "loss_action_avg",
+                            "loss_video_avg",
+                            "weighted_loss_action_avg",
+                            "weighted_loss_video_avg",
+                        )
+                    }
+                    for name, value in signal_averages.items():
+                        description += " %s=%.6f" % (name, value)
                     gpu_memory = self._rank0_gpu_peak_memory_gb()
                     if gpu_memory is not None:
                         description += (
@@ -1206,6 +1219,7 @@ class EasyWAMTrainer:
                         "performance/forward_time": timing_averages["forward_time"],
                         "performance/backward_time": timing_averages["backward_time"],
                     }
+                    wandb_payload.update({f"train/{name}": value for name, value in signal_averages.items()})
                     if gpu_memory is not None:
                         wandb_payload.update(
                             {

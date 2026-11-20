@@ -49,6 +49,9 @@ class RobotVideoDataset(torch.utils.data.Dataset):
         concat_multi_camera: str = "horizontal",
         override_instruction: Optional[str] = None,
         mixed_precision: Optional[str] = None,
+        action_label_fraction: Optional[float] = None,
+        action_label_seed: int = 0,
+        action_label_file: Optional[str] = None,
     ):
         if num_frames <= 1:
             raise ValueError(f"`num_frames` must be greater than 1, got {num_frames}.")
@@ -78,6 +81,9 @@ class RobotVideoDataset(torch.utils.data.Dataset):
             is_training_set=is_training_set,
             global_sample_stride=global_sample_stride,
             image_obs_indices=self.video_sample_indices,
+            action_label_fraction=action_label_fraction,
+            action_label_seed=action_label_seed,
+            action_label_file=action_label_file,
         )
 
         self.num_frames = num_frames
@@ -267,6 +273,8 @@ class RobotVideoDataset(torch.utils.data.Dataset):
             "action_is_pad": sample["action_is_pad"],
             "proprio_is_pad": sample["proprio_is_pad"],
         }
+        if "has_action" in sample:  # False marks action-free video: the model withholds its actions
+            data["has_action"] = torch.tensor(bool(sample["has_action"]))
         if "action_dim_is_pad" in sample:
             data["action_dim_is_pad"] = sample["action_dim_is_pad"]
         if "proprio_dim_is_pad" in sample:

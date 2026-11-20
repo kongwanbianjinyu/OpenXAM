@@ -1,0 +1,112 @@
+"""A future signal: predict a target computed from future frames from the tokens of a stream."""
+
+from __future__ import annotations
+
+import inspect
+from typing import Callable, Mapping, Optional
+
+import torch
+import torch.nn.functional as F
+from torch import Tensor, nn
+
+from openxam.core.spec import FEATURE, PIXEL, LossSpec, ModelSpec, Problem, SpecError
+
+from .predictors import QueryPredictor
+from .targets import PixelPatchTarget, VisionFeatureTarget
+
+# Loss type -> the class that computes its target.
+TARGETS: dict[str, Callable] = {FEATURE: VisionFeatureTarget, PIXEL: PixelPatchTarget}
+
+METRICS = ("mse", "cosine", "smooth_l1")
+# Options every signal takes; all others are handed to its target.
+COMMON_OPTIONS = ("name", "target", "frames", "metric", "normalize_target", "predictor", "may_see_target")
+
+
+def register_target(loss_type: str, target_cls: Callable) -> None:
+    """Make ``target_cls`` the target of losses of type ``loss_type``.
+
+    The type must also be listed in ``openxam.core.spec.SIGNAL_LOSSES``, which keeps the spec
+    checkable without PyTorch.
+    """
+    TARGETS[loss_type] = target_cls
+
+
+class FutureSignal(nn.Module):
+    """Predicts the target tokens of chosen future frames from a stream's tokens.
+
+    Options in the loss entry, besides those of the target:
+
+        frames:            frames of the clip to predict. 0 is the current frame, -1 the last. Default [-1].
+        metric:            ``mse`` (default), ``cosine`` or ``smooth_l1``.
+        normalize_target:  standardize each target token over its channels first.
+        predictor:         ``{dim, depth, heads, dropout}`` of the query predictor.
+    """
+
+    def __init__(self, loss: LossSpec, hidden_dim: int):
+        super().__init__()
+        options = dict(loss.options)
+        where = f"losses: {loss.label}"
+        self.frames = loss.frames
+        self.metric = str(options.get("metric", "mse"))
+        if self.metric not in METRICS:
+            raise SpecError([Problem("signal", f"{where}: unknown metric {self.metric!r}; available: {list(METRICS)}")])
+        self.normalize_target = bool(options.get("normalize_target", False))
+
+        target_cls = TARGETS[loss.type]
+        target_options = {key: value for key, value in options.items() if key not in COMMON_OPTIONS}
+        accepted = set(inspect.signature(target_cls.__init__).parameters) - {"self"}
+        unknown = sorted(set(target_options) - accepted)
+        if unknown:
+            raise SpecError(
+                [Problem("signal", f"{where}: unknown options {unknown}; a {loss.type} signal takes "
+                                   f"{sorted(accepted | set(COMMON_OPTIONS))}")]
+            )
+        self.target = target_cls(**target_options)  # a plain object: nothing to train or to save
+        self.predictor = QueryPredictor(
+            hidden_dim,
+            self.target.token_dim,
+            num_queries=len(self.frames) * self.target.tokens_per_frame,
+            **dict(options.get("predictor") or {}),
+        )
+
+    def _distance(self, prediction: Tensor, target: Tensor) -> Tensor:
+        """Distance of every predicted token to its target, ``[B, K]``."""
+        if self.metric == "cosine":
+            return 1.0 - F.cosine_similarity(prediction, target, dim=-1)
+        if self.metric == "smooth_l1":
+            return F.smooth_l1_loss(prediction, target, reduction="none").mean(dim=-1)
+        return F.mse_loss(prediction, target, reduction="none").mean(dim=-1)
+
+    def forward(self, tokens: Tensor, video: Tensor, image_is_pad: Optional[Tensor] = None) -> Tensor:
+        """The loss of one batch.
+
+        Args:
+            tokens: ``[B, L, hidden_dim]`` tokens of the stream the prediction is read from.
+            video: ``[B, 3, T, H, W]`` in [-1, 1], the clip the model was given.
+            image_is_pad: optional ``[B, T]``, True for frames past the end of an episode.
+                Their predictions are left out of the loss.
+        """
+        size, length = video.shape[0], video.shape[2]
+        indices = [frame % length for frame in self.frames]
+        with torch.autocast(device_type=tokens.device.type, enabled=False):
+            frames = video[:, :, indices].to(device=tokens.device).transpose(1, 2).flatten(0, 1)
+            target = self.target(frames).reshape(size, -1, self.target.token_dim)
+            if self.normalize_target:
+                target = F.layer_norm(target, target.shape[-1:])
+            distance = self._distance(self.predictor(tokens.float()), target)
+            if image_is_pad is None:
+                return distance.mean()
+            real = ~image_is_pad[:, indices].to(device=tokens.device, dtype=torch.bool)
+            weight = real.repeat_interleave(self.target.tokens_per_frame, dim=1).to(distance.dtype)
+            return (distance * weight).sum() / weight.sum().clamp(min=1.0)
+
+
+def build_signals(spec: ModelSpec, hidden_dims: Mapping[str, int]) -> nn.ModuleDict:
+    """The signals of a spec, by label. ``hidden_dims`` gives the token width of every tower."""
+    return nn.ModuleDict(
+        {
+            loss.label: FutureSignal(loss, hidden_dims[spec.streams[loss.stream].tower])
+            for loss in spec.losses
+            if loss.is_signal
+        }
+    )
