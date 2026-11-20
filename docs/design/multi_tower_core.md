@@ -492,6 +492,7 @@ These errors are reported when the config loads, without waiting for a GPU:
 | Every stream has a read line | A stream with no line saying what it reads |
 | Two towers that read each other jointly have the same number of layers and heads | A 30-layer Wan video tower and a 28-layer VLM reading each other |
 | Losses match the noise | A stream with a `flow` loss is never noised in any training mode, so the loss is always 0 |
+| A prediction cannot read its own target | A future-feature loss placed on the future video stream, or on an action stream that can read the future video |
 | Denoised streams were trained | Inference denoises a stream that no training mode ever noised |
 | Inference never reads a stream in a condition (clean, noisy or absent) it was not in during training | In training, actions read a noisy future video; at inference the future video is absent |
 | The read table at inference matches some training mode | At inference the future video reads actions, but training never read that way |
@@ -551,3 +552,38 @@ Each structure, once migrated, gets a parity test with very small random towers:
 - The Cosmos tower. `towers/dit.py` keeps its branch, but it is untested. The old Unified and Hidden classes zero the current-frame prediction before the solver step; this has no effect with Wan's solver but does with Cosmos's multistep solver. The Cosmos version of Unified also needs a shared scheduler.
 - FLUX is still on the old classes.
 - Implementation details of the VLM tower: aligning K and V head counts with the action tower, aligning position encodings, and how Qwen3-VL injects visual features into its first few layers.
+
+## 10. Future signals and action-free samples
+
+Both are added on top of the core and change the results of none of the structures above: without a signal, the parameter names, the losses and the sampling are what they were, and all the existing parity tests pass. For how to use them, see [the signal guide](../instructions/config/signals.md).
+
+### Future signals
+
+A future signal is an entry of `losses` with type `feature` or `pixel`: the tokens of one stream predict a target computed from future frames.
+
+```text
+losses:
+  - {stream: action, type: flow}
+  - {stream: future, type: flow}
+  - {stream: obs, type: feature, target: future_frames, frames: [-1], encoder: ./checkpoints/dinov2-small, weight: 0.5}
+```
+
+- **Target** (`signals/targets.py`): turns frames into a set of real-valued tokens. `feature` uses a frozen vision encoder, `pixel` the frame itself at low resolution. The frozen encoder is kept in a plain list: it is not a parameter, is not written into checkpoints, and is loaded when the first batch arrives.
+- **Predictor** (`signals/predictors.py`): a set of learned queries that read the tokens of the stream by cross-attention. It needs only the tokens and their width, so it is the same module on the video tower and, later, on the VLM tower.
+- **Where it attaches**: in `training_loss`, after the towers have run, the tokens of the stream are cut out of its tower's sequence by `TowerState.lengths` and handed to the signal. Padded frames do not count in the loss.
+- **Checkpoints**: predictors are saved under `signals`. An older checkpoint without this entry loads as before, and the predictors keep their initial values.
+- **Trainer**: predictors train together with `dit`; the log gains two entries per signal, `loss_<name>` and `weighted_loss_<name>`.
+
+One config check is new: **a prediction cannot read its own target**. `ModelSpec.visible(mode)` follows the read table to find every stream that a stream can read indirectly (a tower that reads another tower's features counts as reading all of that tower's streams). If the stream of a signal can reach a stream whose data holds the target, the check reports `leak`, whether that stream is noisy or not. The check also shows how the structures differ: FastWAM's action stream cannot read the future, so a signal can attach to it; the action streams of MoT-Joint and Hidden can, so it cannot; in Unified the current frame reads the state token and the state token reads the future, so no stream qualifies. For representation alignment (aligning noisy future tokens with clean features), write `may_see_target: true` to skip this check.
+
+### Action-free samples
+
+The dataset decides per episode which ones keep their actions (`data/action_labels.py`: drawn by a fraction, or listed in a file); samples of the other episodes carry `has_action: False`. For these samples `training_loss` replaces the actions by zeros and sets all of `action_is_pad`, so the action loss leaves them out and the labels cannot leak into the model; the action loss is then averaged over the labeled samples. The video loss and the signals train on all samples as before.
+
+The condition is that no loss that still trains on such a sample can read the action stream. `ModelSpec.check_action_free()` decides this with the same `visible`, once, when the first unlabeled sample arrives. FastWAM, MoT-Joint, MoT-IDM and Hidden qualify; in Unified and predict_mix the future video reads the action, so they do not, and `action_free` is reported. What they need is a training mode without the action stream, with samples routed to it per minibatch; this is not built yet.
+
+### How far this has been checked
+
+`tests/test_signals.py` (CPU, very small random towers): the results of the two checks above on the five structures; the signal loss equals the increase of the total loss, and its gradient reaches the video tower; padded frames and the choice of `frames`; saving and loading checkpoints; the trainer trains and logs the signals; the sampled actions are bitwise identical with and without a signal; action-free samples leave the video loss and the signal losses unchanged, changing the withheld actions does not change the result, and with a whole batch without actions the action tower's gradient is zero.
+
+**Not verified yet:** training with real weights on a GPU; the dataset's `action_label_*` options on real data; whether a signal helps the success rate. The VLM tower does not exist yet, so "two backbone families with the same signal" has only its video half.
