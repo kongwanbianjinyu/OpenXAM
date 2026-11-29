@@ -1,6 +1,8 @@
-# JAM: predict future features in training, drop the head afterwards.
+# JAM on a vision-language model: predict features of a future frame from the prompt tokens
+# in training, and drop the head afterwards. `action_only_qwen3vl` is this model without the
+# loss on the future, and the one it is compared against.
 towers:
-  vlm:    {kind: qwen3_vl, train: full}
+  vlm:    {kind: qwen3_vl, train: full, lr_scale: 0.1}   # the language model learns ten times slower
   action: {kind: action_dit, hidden_dim: 1024, init: random, train: full}
 
 streams:
@@ -21,14 +23,14 @@ infer:
     - {denoise: [action], steps: 10}
 
 losses:
-  - {stream: action, type: flow}
-  - stream: prompt
-    type: feature
+  - {stream: action, type: flow, weight: 1.0}
+  - stream: prompt             # the tokens the prediction is read from
+    type: feature              # patch features from a frozen encoder
     name: future_dino
     target: future_frames
-    frames: [-1]
+    frames: [-1]               # the last frame of the clip
     encoder: ./checkpoints/dinov2-small
-    grid: 4
+    grid: 4                    # 4 x 4 target tokens per frame
     metric: cosine
     weight: 0.5
     training_only: true

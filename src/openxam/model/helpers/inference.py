@@ -21,11 +21,11 @@ def configure_model_execution(
         if isinstance(vae_micro_batch_size, bool) or int(vae_micro_batch_size) <= 0:
             raise ValueError("vae_micro_batch_size must be a positive integer or null.")
         vae_micro_batch_size = int(vae_micro_batch_size)
-    vae = model.vae
+    vae = getattr(model, "vae", None)
     setter = getattr(vae, "set_micro_batch_size", None)
     if callable(setter):
         setter(vae_micro_batch_size)
-    else:
+    elif vae is not None:  # a model without a video tower has no VAE to configure
         vae.micro_batch_size = vae_micro_batch_size
     model.inference_cross_kv_reuse = bool(inference_cross_kv_reuse)
     logger.info(

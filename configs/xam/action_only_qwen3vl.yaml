@@ -1,0 +1,26 @@
+# Action only on a vision-language model whose language tower is trained: `jam_qwen3vl`
+# without the loss on the future. This is the model every future signal on this backbone
+# is compared against. `vla_qwen3vl` is the same structure with the language tower frozen.
+towers:
+  vlm:    {kind: qwen3_vl, train: full, lr_scale: 0.1}   # the language model learns ten times slower
+  action: {kind: action_dit, hidden_dim: 1024, init: random, train: full}
+
+streams:
+  prompt: {tower: vlm,    data: [first_frame, instruction]}
+  action: {tower: action, data: action}
+  state:  {tower: action, data: proprio}
+
+reads:
+  prompt: [{from: prompt, pattern: causal}]
+  action: [prompt, action, state]
+  state:  [prompt, action, state]
+
+train:
+  - {name: act, noisy: [action]}
+
+infer:
+  act:
+    - {denoise: [action], steps: 10}
+
+losses:
+  - {stream: action, type: flow, weight: 1.0}

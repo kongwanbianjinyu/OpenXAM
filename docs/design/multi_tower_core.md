@@ -515,7 +515,7 @@ The last two catch a kind of error that is very hard to find: the code runs, but
 | `runtime.create_easywam_*` | `create_model(spec)` |
 | Trainer, evaluators | Unchanged |
 
-Order: MoT → MoT-Joint → Unified → IDM → Hidden → VLM tower. The first five steps are done.
+Order: MoT → MoT-Joint → Unified → IDM → Hidden → VLM tower. All six steps are done; the VLM tower is section 11.
 
 Each structure, once migrated, gets a parity test with very small random towers: the old and new paths use the same weights and inputs, and `training_loss` and the action outputs must match. This needs PyTorch but not a GPU. All five structures pass, but the old classes stay for now: GPU comparisons with real weights still need them, and FLUX still uses them.
 
@@ -551,7 +551,7 @@ Each structure, once migrated, gets a parity test with very small random towers:
 - Saving and loading LoRA. The test environment does not have `peft` installed.
 - The Cosmos tower. `towers/dit.py` keeps its branch, but it is untested. The old Unified and Hidden classes zero the current-frame prediction before the solver step; this has no effect with Wan's solver but does with Cosmos's multistep solver. The Cosmos version of Unified also needs a shared scheduler.
 - FLUX is still on the old classes.
-- Implementation details of the VLM tower: aligning K and V head counts with the action tower, aligning position encodings, and how Qwen3-VL injects visual features into its first few layers.
+- Implementation details of the VLM tower: aligning K and V head counts with the action tower, and how Qwen3-VL injects visual features into its first few layers, are settled in section 11. Whether the action tower's positions should continue the prompt's is still open.
 
 ## 10. Future signals and action-free samples
 
@@ -586,4 +586,55 @@ The condition is that no loss that still trains on such a sample can read the ac
 
 `tests/test_signals.py` (CPU, very small random towers): the results of the two checks above on the five structures; the signal loss equals the increase of the total loss, and its gradient reaches the video tower; padded frames and the choice of `frames`; saving and loading checkpoints; the trainer trains and logs the signals; the sampled actions are bitwise identical with and without a signal; action-free samples leave the video loss and the signal losses unchanged, changing the withheld actions does not change the result, and with a whole batch without actions the action tower's gradient is zero.
 
-**Not verified yet:** training with real weights on a GPU; the dataset's `action_label_*` options on real data; whether a signal helps the success rate. The VLM tower does not exist yet, so "two backbone families with the same signal" has only its video half.
+On one GPU with real weights, `jam_wan22` and the depth and optical-flow targets trained for a few dozen steps on LIBERO with their real frozen models.
+
+**Not verified yet:** a full training run; the dataset's `action_label_*` options on real data; whether a signal helps the success rate. The same signal on the two backbone families is section 11.
+
+## 11. The vision-language tower
+
+`towers/vlm.py` makes Qwen3-VL a tower, so the `vla` and `jam` examples of section 4 build, train and act. The video structures are untouched: their parameter names, losses and sampling are what they were, and every earlier test passes. For how to use it, see [the Qwen3-VL guide](../instructions/backbone/qwen3_vl.md).
+
+### What the tower holds
+
+One stream with `data: [first_frame, instruction]`. Its tokens follow the model's own chat layout: the tokens before the image, the image tokens, and the tokens after the image, which carry the instruction.
+
+```text
+<|im_start|>user\n<|vision_start|> image tokens <|vision_end|>{instruction}<|im_end|>\n<|im_start|>assistant\n
+```
+
+- **Image.** The frame the video towers get (in [-1, 1], two cameras side by side, 224 × 448) is cut into patches at its own size, which gives 98 tokens. The released image processor is not called, and gives the same patches for this size.
+- **Instruction.** Datasets and evaluators wrap the task in a sentence written for video captions. The tower drops that sentence and keeps the task.
+- **Positions.** Qwen3-VL numbers a token three ways (time, row, column). Text counts up on all three, image tokens take their row and column, and the text after an image continues from the largest position so far.
+- **A layer in two halves.** `qkv` normalizes, projects, rotates, and repeats each key and value head for the query heads it serves (16 query heads, 8 key heads). `finish` adds the attention output and the MLP, and after each of the first three layers the image features of a deeper encoder layer, as the model does.
+- **Read as features.** `context: [{from: vlm, layer: k}]` reads the output of layer `k`. The last layer is read after the model's final normalization, as its own output is.
+
+### What the core gained
+
+- **Padded samples.** Instructions differ in length, so the stream is padded on the right and the tower says which tokens are real (`TowerState.valid`, `[B, S]`). Joint attention, the keys cached at inference, a read that cuts gradients, features read through cross-attention and the signal predictors all leave the padded tokens out, per sample. A tower that pads nothing returns `None` and runs as before.
+- **No text encoder.** A tower with `takes_instruction` reads the instruction as its own tokens. `encode_prompt` then returns the embeddings of the instruction tokens with their mask, so the evaluators cache them per prompt exactly as they cache a text encoder's output. A dataset with `text_embedding_cache_dir: null` gives samples without `context`.
+- **Token width.** A tower states `token_dim`. Signals used heads × head size, which is the token width of Wan2.2 and Qwen3-VL-2B but not of the action tower.
+- **Checkpoints.** Towers that are not all diffusion transformers save their trained parts by name under `dit`. A frozen language tower has none, so it is neither trained nor saved, and the checkpoint holds the action tower alone.
+- **A learning rate per tower.** `lr_scale: 0.1` on a tower trains it at a tenth of the run's learning rate, in an optimizer group of its own that follows the same schedule.
+- **Cut reads at inference.** `grad: false` only matters to gradients, so without them every row runs the plain way and the prompt is still cached.
+- **Building.** `build_model` loads a language tower by its `kind`. An action tower that shares attention with it takes its depth and heads (28 layers, 16 heads of 128). One that reads a layer keeps the shape of its own config and gets a projector from the language tower's width.
+
+### The configs
+
+| Config | Language tower | How the action reads it | Losses |
+| --- | --- | --- | --- |
+| `vla_qwen3vl` | frozen | shared attention, every layer | action |
+| `vla_layer_qwen3vl` | frozen | cross-attention to layer 11 | action |
+| `action_only_qwen3vl` | trained, `lr_scale: 0.1` | shared attention, every layer | action |
+| `jam_qwen3vl` | trained, `lr_scale: 0.1` | shared attention, every layer | action, and features of a future frame from the prompt tokens |
+
+`jam_qwen3vl` is `action_only_qwen3vl` plus one loss, and that loss is the one `jam_wan22` has, read from the prompt instead of the current frame. So the same signal can be compared on a language backbone and a video backbone. A signal on a frozen tower would train its predictor and nothing else, which is why the baseline for signals is the trained `action_only_qwen3vl` and not `vla_qwen3vl`.
+
+Three choices differ from the systems these configs are named after, and each is one line to change: the prompt is causal (π0's prefix is bidirectional); the state token reads the action (EasyWAM's convention; π0's does not); and the action tower's positions start from zero in its own scheme instead of continuing the prompt's.
+
+### How far this has been checked
+
+`tests/test_vlm_tower.py` (CPU, a random Qwen3-VL of three layers with fewer key heads than query heads): the layer loop, whole or in two halves, gives the wrapped model's last hidden state, and the keys and values it keeps equal the model's cache; positions equal the model's and patches the image processor's; the prompt layout is the released chat template; loading from disk keeps the saved weights; a VLA trains and acts; a frozen language tower is neither trained nor saved and a trained one is both; padding changes neither a sample's loss nor its actions, with shared attention and with one layer read, and removing the mask does change them; the language tower runs once when acting; a cut read keeps the values and stops the gradients; a signal on the prompt trains the language tower, does not read padding and changes nothing when acting; a tower trains at its own learning rate; the trainer trains, saves and reloads.
+
+`tests/gpu/check_qwen3vl.py` (one H100, the released Qwen3-VL-2B-Instruct): token ids and image grid equal the released processor's, patches differ by 6e-8, and the last hidden state equals the model's own forward pass exactly in float32 and in bfloat16. On the same GPU the four configs trained for 40 steps on LIBERO at batch 16 (0.2 to 0.3 seconds a step), the multi-GPU launcher ran `action_only_qwen3vl` on one GPU, and a 40-step checkpoint went through the LIBERO evaluator.
+
+**Not verified yet:** a full training run and its success rate, for any of the four configs; training on several GPUs; LoRA on the language tower; a language tower next to a video tower.

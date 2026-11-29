@@ -136,7 +136,7 @@ class Qwen3VLTower(Tower):
         batch, channels, height, width = image.shape
         if height % cell or width % cell:
             raise ValueError(f"Image sides must be multiples of {cell}, got {height}x{width}.")
-        image = ((image.float() + 1.0) / 2.0 - self.image_mean) / self.image_std
+        image = ((image.float() + 1.0) / 2.0 - self.image_mean.to(image.device)) / self.image_std.to(image.device)
         rows, columns = height // size, width // size
         # One still image fills every frame of a patch, and patches are listed merge block by merge block.
         x = image[:, None].expand(batch, self.frames_per_patch, channels, height, width)
@@ -268,16 +268,26 @@ def load_qwen3_vl(
     options: Optional[Mapping[str, Any]] = None,
 ) -> Qwen3VLTower:
     """Qwen3-VL from a local directory in the Hugging Face layout."""
-    from transformers import AutoTokenizer, Qwen3VLModel
+    from transformers import AutoTokenizer, Qwen3VLForConditionalGeneration
 
     options = dict(options or {})
-    model = Qwen3VLModel.from_pretrained(path, torch_dtype=torch_dtype).to(device)
+    # The released files hold the generation model, whose weights sit under `model.`. Loading
+    # the bare model from them matches no name and leaves every weight random, with a warning
+    # only. So load what the files hold, keep its body, and refuse anything left unset.
+    whole, report = Qwen3VLForConditionalGeneration.from_pretrained(path, dtype=torch_dtype, output_loading_info=True)
+    unset = [key for key in report["missing_keys"] if not key.startswith("lm_head.")]  # the head is the embedding
+    if unset or report["unexpected_keys"] or report["mismatched_keys"]:
+        raise ValueError(
+            f"Loading {path} left weights unset or unused: missing {unset[:5]}, "
+            f"unexpected {report['unexpected_keys'][:5]}, mismatched {report['mismatched_keys'][:5]}."
+        )
     tokenizer = AutoTokenizer.from_pretrained(path)
-    return Qwen3VLTower(
-        model,
+    tower = Qwen3VLTower(
+        whole.model,
         tokenizer,
         stream=stream,
         trained=trained,
         attention_backend=str(options.get("attention_backend", "sdpa")),
         use_gradient_checkpointing=bool(options.get("use_gradient_checkpointing", False)),
     )
+    return tower.to(device)

@@ -26,7 +26,9 @@ register_default_resolvers()
 def composed(task: str):
     GlobalHydra.instance().clear()
     with initialize_config_dir(config_dir=str(ROOT / "configs"), version_base="1.3"):
-        config = compose("train", overrides=[f"task={task}"])
+        # The default output directory holds the time of day, which would make two configs
+        # composed a second apart differ.
+        config = compose("train", overrides=[f"task={task}", "output_dir=./runs/test"])
     return OmegaConf.to_container(config, resolve=True)
 
 
@@ -98,7 +100,7 @@ def test_language_model_tasks_compose_without_a_text_encoder() -> None:
     sys.path.insert(0, str(ROOT / "src"))
     from openxam.core.spec import KNOWN_SHAPES
 
-    for name in ("vla", "jam"):
+    for name in ("vla", "jam", "action_only", "vla_layer"):
         config = composed(f"libero_xam_{name}_qwen3vl")
         model, data = config["model"], config["data"]["train"]
         assert model["spec"] == f"{name}_qwen3vl" and model["_target_"] == "openxam.runtime.create_xam"

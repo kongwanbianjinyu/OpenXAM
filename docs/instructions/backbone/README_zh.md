@@ -9,6 +9,7 @@
 | Wan2.2-TI2V-5B | Unified、MoT、MoT-Joint、MoT-IDM、Hidden | [Guide](wan22.md) | [指南](wan22_zh.md) |
 | Cosmos-Predict2.5-2B | Unified、MoT、MoT-Joint、MoT-IDM、Hidden | [Guide](cosmos25.md) | [指南](cosmos25_zh.md) |
 | FLUX.2 Klein Base 4B | Unified、MoT、MoT-Joint、MoT-IDM、Hidden | [Guide](flux2.md) | [指南](flux2_zh.md) |
+| Qwen3-VL-2B（视觉语言） | 多塔 core 上的 VLA：共享注意力，或只读某一层 | [Guide](qwen3_vl.md) | [指南](qwen3_vl_zh.md) |
 
 架构选择和通用设置见[模型配置指南](../config/models_zh.md)。数据准备见[数据指南](../data/README_zh.md)，仿真环境与 rollout 选项见 [Benchmark 指南](../benchmark/README_zh.md)。
 

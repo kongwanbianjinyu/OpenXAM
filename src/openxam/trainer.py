@@ -1,6 +1,7 @@
 import logging
 import json
 import inspect
+import math
 import os
 import re
 import shutil
@@ -18,6 +19,7 @@ from PIL import Image
 from torch.optim.lr_scheduler import (
     ConstantLR,
     CosineAnnealingLR,
+    LambdaLR,
     LinearLR,
     SequentialLR,
 )
@@ -207,7 +209,16 @@ class EasyWAMTrainer:
         }
         if torch.cuda.is_available():
             optimizer_kwargs["fused"] = True
-        self.optimizer = torch.optim.AdamW(trainable_params, **optimizer_kwargs)
+        self.optimizer = torch.optim.AdamW(
+            self._parameter_groups(self.model, trainable_params, self.learning_rate), **optimizer_kwargs
+        )
+        if self.accelerator.is_main_process and len(self.optimizer.param_groups) > 1:
+            for group in self.optimizer.param_groups:
+                logger.info(
+                    "Optimizer group: %.6f B parameters at learning rate %.3e",
+                    sum(parameter.numel() for parameter in group["params"]) / 1e9,
+                    group["lr"],
+                )
 
         self.train_loader = self._build_loader(
             self.train_dataset, worker_init_fn=worker_init_fn
@@ -423,6 +434,26 @@ class EasyWAMTrainer:
             f"{dataset_name} length mismatch across ranks: {gathered_lengths.cpu().tolist()}"
         )
 
+    @staticmethod
+    def _parameter_groups(model, parameters, learning_rate: float):
+        """The parameters as the optimizer takes them: one group per learning-rate scale.
+
+        A model may train some towers at a multiple of the run's learning rate. Without such
+        towers this is the plain list of parameters. The unscaled group comes first, so the
+        learning rate that is logged is the run's.
+        """
+        scales = getattr(model, "learning_rate_scales", dict)()
+        if not scales:
+            return parameters
+        groups: dict[float, list] = {1.0: []}
+        for parameter in parameters:
+            groups.setdefault(scales.get(id(parameter), 1.0), []).append(parameter)
+        return [
+            {"params": members, "lr": learning_rate * scale}
+            for scale, members in groups.items()
+            if members
+        ]
+
     def _build_scheduler(
         self, scheduler_type, total_train_steps: int, warmup_steps: int = 0
     ):
@@ -444,6 +475,11 @@ class EasyWAMTrainer:
                     cos_min_ratio=0.01,
                 )
             if scheduler_type == "constant":
+                if len(self.optimizer.param_groups) > 1:
+                    raise ValueError(
+                        "Towers with their own `lr_scale` need `lr_scheduler_type: cosine` here: "
+                        "the constant schedule sets one learning rate for every parameter."
+                    )
                 return WarmupLR(
                     self.optimizer,
                     warmup_min_lr=0.0,
@@ -457,7 +493,13 @@ class EasyWAMTrainer:
             )
 
         remaining_steps = max(total_train_steps - warmup_steps, 1)
-        if scheduler_type == "cosine":
+        if scheduler_type == "cosine" and len(self.optimizer.param_groups) > 1:
+            # Groups with their own learning rates each decay to 1% of their own.
+            main_scheduler = LambdaLR(
+                self.optimizer,
+                lambda step: 0.01 + 0.99 * 0.5 * (1.0 + math.cos(math.pi * min(step, remaining_steps) / remaining_steps)),
+            )
+        elif scheduler_type == "cosine":
             main_scheduler = CosineAnnealingLR(
                 self.optimizer,
                 T_max=remaining_steps,

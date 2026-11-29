@@ -8,7 +8,7 @@
 
 ![一个模型和它的五个选择：骨干、动作读出、未来是什么、未来作为损失、推理时用不用未来](docs/figures/architecture.png)
 
-> **状态：早期。** 代码从 [EasyWAM](https://github.com/OpenMOSS/EasyWAM) 的 `d7c7c5a` 提交出发。[现在有什么](#现在有什么)里列的模型都来自 EasyWAM，在本仓库里还没有重跑过。让 X 可以配置的多塔核心在 `src/openxam/core`：配置已经能编译，EasyWAM 的五种结构（MoT、MoT-Joint、MoT-IDM、Unified、Hidden）在小的随机模型上都和旧类完全一致，权重和训练器也接上了。用 `task=libero_xam_<结构>_wan22` 运行，结构是 `fastwam`、`mot_joint`、`mot_idm`、`unified` 或 `hidden`。MoT 用 EasyWAM 发布的 LIBERO 权重在 GPU 上也和旧类一致，能走 LIBERO 评测；另外四种结构还没用真实权重试过。未来信号和无动作视频只在 CPU 上用小的随机模型测过。视觉语言塔还没有做，所以每一组比较里 VLA 的那一半都还缺着。基准实验正在开始，谁在跑什么见下面的[进展](#进展)。
+> **状态：早期。** 代码从 [EasyWAM](https://github.com/OpenMOSS/EasyWAM) 的 `d7c7c5a` 提交出发。[现在有什么](#现在有什么)里列的模型都来自 EasyWAM，在本仓库里还没有重跑过。让 X 可以配置的多塔核心在 `src/openxam/core`：配置已经能编译，EasyWAM 的五种结构（MoT、MoT-Joint、MoT-IDM、Unified、Hidden）在小的随机模型上都和旧类完全一致，权重和训练器也接上了。用 `task=libero_xam_<结构>_wan22` 运行，结构是 `fastwam`、`mot_joint`、`mot_idm`、`unified` 或 `hidden`。MoT 用 EasyWAM 发布的 LIBERO 权重在 GPU 上也和旧类一致，能走 LIBERO 评测；另外四种结构还没用真实权重试过。未来信号在 CPU 测试里能跑，也用真实权重在 GPU 上训练过若干步；无动作视频只在 CPU 测试里跑过。视觉语言塔（Qwen3-VL-2B）在 GPU 上和发布的模型一致，它的配置能完整地训练和评测。未来信号和视觉语言模型都还没有完整的训练结果。基准实验正在开始，谁在跑什么见下面的[进展](#进展)。
 
 ## 五个选择
 
@@ -16,7 +16,7 @@
 
 | | 选择 | 可选项 | 配置里的字段 |
 | :---: | --- | --- | --- |
-| A | 骨干 | 视频模型（Wan2.2）。视觉语言模型：计划中 | `towers` |
+| A | 骨干 | 视频模型（Wan2.2）或视觉语言模型（Qwen3-VL-2B） | `towers` |
 | B | 动作读出 | 逐层读，或读某一层的特征 | `reads`，或动作塔的 `context` |
 | 1 | 未来是什么 | 视频 latent、冻结编码器的特征、像素。更多的在计划中 | 损失的 `type`，或一路 `future` |
 | 2 | 未来作为损失 | 用预测头回归，或由骨干去噪 | `losses` |
@@ -37,8 +37,8 @@
 
 | 角色 | `configs/xam/` 里的配置 | 状态 |
 | --- | --- | --- |
-| (a) 没有未来 | `vla_qwen3vl`；以及视频骨干上的 `action_only_wan22` | 前者要等视觉语言塔；后者在 CPU 测试里能跑 |
-| (b) 回归 | `jam_qwen3vl` 和 `jam_wan22`；`fastwam_future_wan22` 在 (c) 上加了 (b) | 第一个要等视觉语言塔；后两个在 CPU 测试里能跑 |
+| (a) 没有未来 | 视觉语言骨干上的 `vla_qwen3vl`、`vla_layer_qwen3vl` 和 `action_only_qwen3vl`；视频骨干上的 `action_only_wan22` | 都能用真实权重在 GPU 上训练；还没有完整的训练结果 |
+| (b) 回归 | `jam_qwen3vl` 和 `jam_wan22`；`fastwam_future_wan22` 在 (c) 上加了 (b) | 前两个能用真实权重在 GPU 上训练；还没有完整的训练结果 |
 | (c) 生成后丢掉 | `fastwam_wan22` | 和 EasyWAM 一致，用发布的权重在 GPU 上也一致 |
 | (d) 和动作一起生成 | `mot_joint_wan22` | 在小的随机模型上和 EasyWAM 一致 |
 | (e) 先生成未来 | `mot_idm_wan22` | 在小的随机模型上和 EasyWAM 一致 |
@@ -134,6 +134,7 @@ losses:                                           # 2  未来作为损失
 - **五种结构写成配置**：`configs/xam/*_wan22.yaml`。
 - **未来信号：** 之后某一帧的冻结视觉编码器特征或像素，由一组可学习的查询从任何读不到它的路预测。
 - **无动作视频：** 没有动作的示范训练视频损失和各个信号。
+- **视觉语言骨干：** Qwen3-VL-2B 做成一个塔，动作塔通过共享注意力或读某一层来读它，`configs/xam/*_qwen3vl.yaml`。
 
 ## 进展
 

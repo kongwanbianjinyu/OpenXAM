@@ -9,6 +9,7 @@ Choose a backbone guide for model downloads, ActionDiT initialization, text feat
 | Wan2.2-TI2V-5B | Unified, MoT, MoT-Joint, MoT-IDM, Hidden | [Guide](wan22.md) | [指南](wan22_zh.md) |
 | Cosmos-Predict2.5-2B | Unified, MoT, MoT-Joint, MoT-IDM, Hidden | [Guide](cosmos25.md) | [指南](cosmos25_zh.md) |
 | FLUX.2 Klein Base 4B | Unified, MoT, MoT-Joint, MoT-IDM, Hidden | [Guide](flux2.md) | [指南](flux2_zh.md) |
+| Qwen3-VL-2B (vision-language) | VLA with shared attention or one layer read, on the multi-tower core | [Guide](qwen3_vl.md) | [指南](qwen3_vl_zh.md) |
 
 The [model configuration guide](../config/models.md) explains architecture selection and shared settings. Dataset preparation is covered by the [data guides](../data/README.md); simulator setup and rollout options are in the [benchmark guides](../benchmark/README.md).
 

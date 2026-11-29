@@ -171,6 +171,15 @@ class XAMModel(nn.Module):
     def _towers_of(self, names: Sequence[str]) -> dict[str, Tower]:
         return {name: self.towers[name] for name in names}
 
+    def learning_rate_scales(self) -> dict[int, float]:
+        """Parameters that train at a multiple of the run's learning rate, by ``id``: their tower's ``lr_scale``."""
+        scales: dict[int, float] = {}
+        for name, tower in self.towers.items():
+            scale = self.spec.towers[name].lr_scale
+            if scale != 1.0:
+                scales.update({id(parameter): scale for parameter in tower.parameters()})
+        return scales
+
     # ---- training ----
 
     def _next_plan(self) -> Plan:

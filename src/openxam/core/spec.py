@@ -188,6 +188,11 @@ class TowerSpec:
         return cls(name, str(raw["kind"]), train, context, options)
 
     @property
+    def lr_scale(self) -> float:
+        """This tower's learning rate, as a multiple of the run's."""
+        return float(self.options.get("lr_scale", 1.0))
+
+    @property
     def shape(self) -> Optional[TowerShape]:
         layers, heads = self.options.get("num_layers"), self.options.get("num_heads")
         if layers is not None and heads is not None:
@@ -458,6 +463,12 @@ class ModelSpec:
         for stream in self.streams.values():
             if stream.tower is not None and stream.tower not in self.towers:
                 problems.append(Problem("name", f"streams: {stream.name} uses unknown tower {stream.tower!r}"))
+        for tower in self.towers.values():
+            scale = tower.options.get("lr_scale", 1.0)
+            if isinstance(scale, bool) or not isinstance(scale, (int, float)) or scale <= 0:
+                problems.append(Problem("format", f"towers.{tower.name}: `lr_scale` must be a positive number"))
+            elif "lr_scale" in tower.options and tower.train == "frozen":
+                problems.append(Problem("format", f"towers.{tower.name}: a frozen tower has no learning rate to scale"))
         for tower in self.towers.values():
             for read in tower.context:
                 if read.source in self.towers:

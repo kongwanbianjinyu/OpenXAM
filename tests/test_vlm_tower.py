@@ -246,6 +246,26 @@ def test_the_prompt_layout_is_the_chat_template() -> None:
     assert theirs == QWEN_TEMPLATE.format(image="<|image_pad|>", instruction=SHORT)
 
 
+def test_loading_from_disk_keeps_the_saved_weights() -> None:
+    """The released files hold the generation model. Loaded as the bare model they would stay random."""
+    from transformers import Qwen3VLForConditionalGeneration
+
+    from openxam.towers.vlm import load_qwen3_vl
+
+    body, tokenizer = tiny_vlm(seed=5)
+    whole = Qwen3VLForConditionalGeneration(body.config)
+    whole.model.load_state_dict(body.state_dict())
+    with tempfile.TemporaryDirectory() as folder:
+        whole.save_pretrained(folder)
+        tokenizer.save_pretrained(folder)
+        loaded = load_qwen3_vl(folder, stream="prompt", trained=False, device="cpu", torch_dtype=torch.float32)
+    saved = body.state_dict()
+    assert set(loaded.model.state_dict()) == set(saved)
+    for name, value in loaded.model.state_dict().items():
+        assert torch.equal(value, saved[name]), name
+    assert loaded.image_mean.device == loaded.device
+
+
 def test_the_caption_sentence_around_the_task_is_dropped() -> None:
     net = tower()
     plain, _ = net.instruction_ids([SHORT])
@@ -410,10 +430,29 @@ def test_a_signal_changes_nothing_when_acting() -> None:
     assert torch.equal(act(plain, sample), act(signal, sample))
 
 
+def test_the_configs_to_compare_differ_in_one_place_each() -> None:
+    alone, jam, frozen = config("action_only_qwen3vl"), config("jam_qwen3vl"), config("vla_qwen3vl")
+    # JAM is the action-only model plus one loss, which is the one JAM on Wan2.2 has, read from the prompt.
+    assert {key: value for key, value in jam.items() if key != "losses"} == {
+        key: value for key, value in alone.items() if key != "losses"
+    }
+    assert jam["losses"][:-1] == alone["losses"] and jam["losses"][-1]["type"] == "feature"
+    wan = yaml.safe_load((ROOT / "configs" / "xam" / "jam_wan22.yaml").read_text())["losses"][-1]
+    assert {**jam["losses"][-1], "stream": "obs"} == wan
+    # The frozen VLA is the action-only model with the language tower frozen.
+    assert alone["towers"]["vlm"] == {"kind": "qwen3_vl", "train": "full", "lr_scale": 0.1}
+    assert frozen["towers"]["vlm"] == {"kind": "qwen3_vl", "train": "frozen"}
+    for key in ("streams", "reads", "train", "infer"):
+        assert alone[key] == frozen[key], key
+    assert alone["towers"]["action"] == frozen["towers"]["action"]
+
+
 def test_the_released_configs_build() -> None:
-    for name in ("vla_qwen3vl", "jam_qwen3vl"):
+    for name in ("vla_qwen3vl", "jam_qwen3vl", "action_only_qwen3vl", "vla_layer_qwen3vl"):
         raw = config(name)
         raw["losses"] = [loss if loss["type"] == "flow" else PIXEL for loss in raw["losses"]]  # no encoder on disk
+        for read in raw["towers"]["action"].get("context", []):
+            read["layer"] = min(read["layer"], LAYERS - 1)  # the tiny language model is three layers deep
         model = built(raw)
         assert torch.isfinite(train(model, batch())[0])
 
@@ -460,6 +499,37 @@ def test_the_trainer_trains_and_saves_a_vla() -> None:
             assert not torch.equal(act(fresh, sample), act(net, sample))
             fresh.load_checkpoint(str(sorted(Path(folder).rglob("*.pt"))[-1]))
             assert torch.equal(act(fresh, sample), act(net, sample))
+
+
+def test_a_tower_can_train_at_its_own_learning_rate() -> None:
+    from accelerate import Accelerator
+    from accelerate.state import AcceleratorState
+
+    import test_trainer_smoke as smoke
+
+    slow = {"kind": "qwen3_vl", "train": "full", "lr_scale": 0.1}
+    codes = lambda raw: [problem.code for problem in ModelSpec.from_dict(raw).check()]  # noqa: E731
+    assert codes(config(towers__vlm=slow)) == []
+    assert "format" in codes(config(towers__vlm={**slow, "lr_scale": 0}))
+    assert "format" in codes(config(towers__vlm={**slow, "train": "frozen"}))  # nothing to scale
+
+    plain, model = built(trained_config()), built(config(towers__vlm=slow))
+    assert plain.learning_rate_scales() == {}
+    language = {id(parameter) for parameter in model.towers["vlm"].parameters()}
+    assert set(model.learning_rate_scales()) == language and set(model.learning_rate_scales().values()) == {0.1}
+
+    AcceleratorState._reset_state(reset_partial_state=True)
+    with tempfile.TemporaryDirectory() as folder:
+        accelerator = Accelerator(cpu=True, mixed_precision="no", step_scheduler_with_optimizer=False)
+        trainer = EasyWAMTrainer(model, TinyDataset(), None, cfg=smoke.settings(folder, steps=4), accelerator=accelerator)
+        first, second = trainer.optimizer.param_groups
+        assert {id(parameter) for parameter in second["params"]} == language
+        assert not {id(parameter) for parameter in first["params"]} & language
+        assert abs(second["lr"] / first["lr"] - 0.1) < 1e-9 and abs(first["initial_lr"] - 1e-3) < 1e-12
+        trainer.train()
+        accelerator.end_training()
+        first, second = trainer.optimizer.param_groups
+        assert first["lr"] < 1e-3 and abs(second["lr"] / first["lr"] - 0.1) < 1e-9  # both decay together
 
 
 if __name__ == "__main__":

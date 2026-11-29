@@ -8,7 +8,7 @@ Vision-language-action models (VLAs) and world-action models (WAMs) differ mainl
 
 ![One model and its five choices: backbone, action readout, what the future is, future as a loss, future at inference](docs/figures/architecture.png)
 
-> **Status: early.** The code started from [EasyWAM](https://github.com/OpenMOSS/EasyWAM) at commit `d7c7c5a`. The models listed under [What is here today](#what-is-here-today) are EasyWAM's and have not been rerun here yet. The multi-tower core that makes X configurable is in `src/openxam/core`: configs compile, and all five EasyWAM structures (MoT, MoT-Joint, MoT-IDM, Unified and Hidden) match the EasyWAM classes exactly on small random models, including checkpoints and the trainer. Use `task=libero_xam_<structure>_wan22` to run one, with `fastwam`, `mot_joint`, `mot_idm`, `unified` or `hidden`. MoT also matches its EasyWAM class with EasyWAM's released LIBERO weights on a GPU and runs in the LIBERO evaluator; the other four have not been tried with real weights yet. Future signals and action-free video run in CPU tests on small random models only. The vision-language tower is not built, so the VLA half of every comparison is still missing. Benchmark experiments are starting; [Status](#status) shows who runs what.
+> **Status: early.** The code started from [EasyWAM](https://github.com/OpenMOSS/EasyWAM) at commit `d7c7c5a`. The models listed under [What is here today](#what-is-here-today) are EasyWAM's and have not been rerun here yet. The multi-tower core that makes X configurable is in `src/openxam/core`: configs compile, and all five EasyWAM structures (MoT, MoT-Joint, MoT-IDM, Unified and Hidden) match the EasyWAM classes exactly on small random models, including checkpoints and the trainer. Use `task=libero_xam_<structure>_wan22` to run one, with `fastwam`, `mot_joint`, `mot_idm`, `unified` or `hidden`. MoT also matches its EasyWAM class with EasyWAM's released LIBERO weights on a GPU and runs in the LIBERO evaluator; the other four have not been tried with real weights yet. Future signals run in CPU tests and have trained for a few steps on real weights on a GPU; action-free video runs in CPU tests only. The vision-language tower (Qwen3-VL-2B) matches the released model on a GPU, and its configs train and evaluate end to end. Neither the signals nor the vision-language models have a full training run yet. Benchmark experiments are starting; [Status](#status) shows who runs what.
 
 ## Five choices
 
@@ -16,7 +16,7 @@ Vision-language-action models (VLAs) and world-action models (WAMs) differ mainl
 
 | | Choice | Options | Field of the config |
 | :---: | --- | --- | --- |
-| A | Backbone | Video model (Wan2.2). Vision-language model: planned | `towers` |
+| A | Backbone | Video model (Wan2.2) or vision-language model (Qwen3-VL-2B) | `towers` |
 | B | Action readout | Layer by layer, or the features of one layer | `reads`, or `context` of the action tower |
 | 1 | What the future is | Video latents, features of a frozen encoder, pixels. More are planned | `type` of a loss, or a `future` stream |
 | 2 | Future as a loss | A head regresses it, or the backbone denoises it | `losses` |
@@ -37,8 +37,8 @@ With backbone and action readout fixed, the future can take five roles. Dashed p
 
 | Role | Config in `configs/xam/` | State |
 | --- | --- | --- |
-| (a) No future | `vla_qwen3vl`, and `action_only_wan22` on the video backbone | The first needs the vision-language tower. The second runs in CPU tests |
-| (b) Regress it | `jam_qwen3vl` and `jam_wan22`; `fastwam_future_wan22` adds (b) to (c) | The first needs the vision-language tower. The other two run in CPU tests |
+| (a) No future | `vla_qwen3vl`, `vla_layer_qwen3vl` and `action_only_qwen3vl` on the vision-language backbone; `action_only_wan22` on the video backbone | All train on real weights on a GPU. No full run yet |
+| (b) Regress it | `jam_qwen3vl` and `jam_wan22`; `fastwam_future_wan22` adds (b) to (c) | The first two train on real weights on a GPU. No full run yet |
 | (c) Generate it, then drop it | `fastwam_wan22` | Matches EasyWAM, also with released weights on a GPU |
 | (d) Generate it with the action | `mot_joint_wan22` | Matches EasyWAM on small random models |
 | (e) Generate it first | `mot_idm_wan22` | Matches EasyWAM on small random models |
@@ -134,6 +134,7 @@ Added on the multi-tower core, on Wan2.2:
 - **The five structures as configs**, `configs/xam/*_wan22.yaml`.
 - **Future signals:** features of a frozen vision encoder or pixels of later frames, predicted by learned queries from any stream that cannot see them.
 - **Action-free video:** demonstrations without actions train the video loss and the signals.
+- **A vision-language backbone:** Qwen3-VL-2B as a tower, read by the action tower through shared attention or one layer, `configs/xam/*_qwen3vl.yaml`.
 
 ## Status
 
@@ -149,7 +150,7 @@ Owners keep their rows current. The [experiment plan](docs/experiments.md) expla
 | Multi-tower core running the five EasyWAM structures on Wan2.2 | ✅ | Shiftmichael | Matches the EasyWAM classes on small models. MoT also matches bit for bit with EasyWAM's released LIBERO weights on a GPU (`tests/gpu/`); see [the design note](docs/design/multi_tower_core.md) |
 | New-core tasks for RoboTwin, RoboDojo, RoboCasa365 and VLABench | 🛠 | jackwiencek | These benchmarks use the `*_easywam_*` tasks for now |
 | Cosmos-Predict2.5 and LoRA on the new core | 📋 | | Untested; FLUX.2 stays on the EasyWAM classes |
-| VLM tower and a VLA path | 📋 | | Roles (a) and (b) on a vision-language backbone wait for it |
+| VLM tower and a VLA path | ✅ | kongwanbianjinyu | Qwen3-VL-2B as a tower. Its layers match the released model exactly on a GPU (`tests/gpu/check_qwen3vl.py`), and four configs train and evaluate end to end; no full run yet. See [the guide](docs/instructions/backbone/qwen3_vl.md) |
 | Given-action video prediction | 📋 | | |
 | More sources: subgoal images, text or code plans | 📋 | | Future features are a signal, below |
 | Diagnostics: action following, cutting a read at test time | 📋 | | |
