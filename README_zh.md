@@ -8,7 +8,7 @@
 
 ![一个模型和它的五个选择：骨干、动作读出、未来是什么、未来作为损失、推理时用不用未来](docs/figures/architecture.png)
 
-> **状态：早期。** 代码从 [EasyWAM](https://github.com/OpenMOSS/EasyWAM) 的 `d7c7c5a` 提交出发。[现在有什么](#现在有什么)里列的模型都来自 EasyWAM，在本仓库里还没有重跑过。让 X 可以配置的多塔核心在 `src/openxam/core`：配置已经能编译，EasyWAM 的五种结构（MoT、MoT-Joint、MoT-IDM、Unified、Hidden）在小的随机模型上都和旧类完全一致，权重和训练器也接上了。用 `task=libero_xam_<结构>_wan22` 运行，结构是 `fastwam`、`mot_joint`、`mot_idm`、`unified` 或 `hidden`。MoT 用 EasyWAM 发布的 LIBERO 权重在 GPU 上也和旧类一致，能走 LIBERO 评测；另外四种结构还没用真实权重试过。未来信号在 CPU 测试里能跑，也用真实权重在 GPU 上训练过若干步；无动作视频只在 CPU 测试里跑过。视觉语言塔（Qwen3-VL-2B）在 GPU 上和发布的模型一致，它的配置能完整地训练和评测。未来信号和视觉语言模型都还没有完整的训练结果。基准实验正在开始，谁在跑什么见下面的[进展](#进展)。
+> **状态：早期。** 代码从 [EasyWAM](https://github.com/OpenMOSS/EasyWAM) 的 `d7c7c5a` 提交出发。[现在有什么](#现在有什么)里列的模型都来自 EasyWAM，在本仓库里还没有重跑过。让 X 可以配置的多塔核心在 `src/openxam/core`：配置已经能编译，EasyWAM 的五种结构（MoT、MoT-Joint、MoT-IDM、Unified、Hidden）在小的随机模型上都和旧类完全一致，权重和训练器也接上了。用 `task=libero_xam_<结构>_wan22` 运行，结构是 `fastwam`、`mot_joint`、`mot_idm`、`unified` 或 `hidden`。MoT 用 EasyWAM 发布的 LIBERO 权重在 GPU 上也和旧类一致，能走 LIBERO 评测；另外四种结构还没用真实权重试过。未来信号在 CPU 测试里能跑，也用真实权重在 GPU 上训练过若干步；无动作视频只在 CPU 测试里跑过。视觉语言塔（Qwen3-VL-2B）在 GPU 上和发布的模型一致；它的配置能用真实权重训练，其中一个的短训练权重走完了 LIBERO 评测。未来信号和视觉语言模型都还没有完整的训练结果。基准实验正在开始，谁在跑什么见下面的[进展](#进展)。
 
 ## 五个选择
 
