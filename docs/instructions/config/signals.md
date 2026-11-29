@@ -67,7 +67,7 @@ The first two tasks set `eval_every: 0`, because evaluation during training gene
 | `reference` | `optical_flow`: `previous` measures flow from the frame before the chosen one, the motion at that time. `current` measures it from the current frame | `previous` |
 | `model`, `iterations`, `unit` | `optical_flow`: `raft_large` or `raft_small`, its refinement steps, and the share of the image side that counts as a flow of 1 | `raft_large`, 12, 0.05 |
 
-Depth has no absolute scale, so each depth map is shifted to zero median and scaled to unit mean absolute deviation before it becomes the target.
+Depth has no absolute scale, so each depth map is shifted to zero median and scaled to unit standard deviation before it becomes the target. Signals differ in the size of their loss: after a few dozen steps on LIBERO, the depth loss is near 1, the optical-flow loss near 0.5 and the cosine loss on DINOv2 features near 0.4. The same `weight` is therefore a similar push for each, not an identical one.
 
 The frozen encoder is not trained and is not written into checkpoints. It is loaded when the first training batch arrives.
 

@@ -133,8 +133,9 @@ class DepthTarget:
     ``estimator`` is a local path or a Hugging Face id of a model that
     ``transformers.AutoModelForDepthEstimation`` loads, such as Depth Anything V2. Such models
     give depth up to scale and shift, so every map is shifted to zero median and scaled to unit
-    mean absolute deviation. ``views`` is the number of cameras placed side by side in a frame;
-    each is estimated and normalized on its own, at ``image_size`` pixels on a side.
+    standard deviation. A prediction of zero then has a squared error near one, which keeps the
+    loss on the scale of the other signals. ``views`` is the number of cameras placed side by
+    side in a frame; each is estimated and normalized on its own, at ``image_size`` pixels on a side.
     """
 
     def __init__(self, estimator: str, grid: int = 8, patch: int = 4, views: int = 1, image_size: int = 518):
@@ -170,7 +171,7 @@ class DepthTarget:
             depth = model(pixel_values=pixels).predicted_depth.float()
         flat = depth.flatten(1)
         flat = flat - flat.median(dim=1, keepdim=True).values
-        flat = flat / flat.abs().mean(dim=1, keepdim=True).clamp(min=1e-6)
+        flat = flat / flat.std(dim=1, keepdim=True).clamp(min=1e-6)
         return _view_patches(flat.view(-1, 1, *depth.shape[-2:]), self.views, self.grid, self.patch)
 
 

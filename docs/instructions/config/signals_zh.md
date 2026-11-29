@@ -67,7 +67,7 @@ python scripts/train.py task=libero_xam_fastwam_future_wan22
 | `reference` | `optical_flow`：`previous` 从所选帧的前一帧算光流，也就是那个时刻的运动。`current` 从当前帧算 | `previous` |
 | `model`、`iterations`、`unit` | `optical_flow`：`raft_large` 或 `raft_small`、迭代次数、光流长度为 1 对应画面边长的多少 | `raft_large`、12、0.05 |
 
-深度没有绝对尺度，所以每张深度图先减去中位数、除以平均绝对偏差，再作为目标。
+深度没有绝对尺度，所以每张深度图先减去中位数、除以标准差，再作为目标。各种信号的损失大小不同：在 LIBERO 上训练几十步后，深度损失在 1 附近，光流损失在 0.5 附近，DINOv2 特征上的余弦损失在 0.4 附近。所以同一个 `weight` 对它们是相近的推动，不是完全相同的。
 
 冻结的编码器不参与训练，也不写进权重。它在第一个训练批到来时才加载。
 
