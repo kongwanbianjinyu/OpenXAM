@@ -1,0 +1,37 @@
+# Action only on Qwen3-VL-2B, plus a head that predicts the optical flow into a future frame
+# from the prompt tokens. The loss is the one `signal_flow_wan22` has, read from the prompt.
+towers:
+  vlm:    {kind: qwen3_vl, train: full, lr_scale: 0.1}   # the language model learns ten times slower
+  action: {kind: action_dit, hidden_dim: 1024, init: random, train: full}
+
+streams:
+  prompt: {tower: vlm,    data: [first_frame, instruction]}
+  action: {tower: action, data: action}
+  state:  {tower: action, data: proprio}
+
+reads:
+  prompt: [{from: prompt, pattern: causal}]
+  action: [prompt, action, state]
+  state:  [prompt, action, state]
+
+train:
+  - {name: act, noisy: [action]}
+
+infer:
+  act:
+    - {denoise: [action], steps: 10}
+
+losses:
+  - {stream: action, type: flow, weight: 1.0}
+  - stream: prompt             # the tokens the prediction is read from
+    type: optical_flow         # flow from a frozen RAFT model, as patches
+    name: future_flow
+    target: future_frames
+    frames: [-1]               # the motion into the last frame of the clip
+    estimator: ./checkpoints/raft_large.pth
+    views: 2
+    grid: 8
+    patch: 4
+    metric: mse
+    weight: 0.5
+    training_only: true

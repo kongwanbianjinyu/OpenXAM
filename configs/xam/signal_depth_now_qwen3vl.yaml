@@ -1,0 +1,36 @@
+# The control for `signal_depth_qwen3vl`: the same head and loss, but the target is the depth
+# of the current frame, which the prompt holds. It adds a geometric signal without a future.
+towers:
+  vlm:    {kind: qwen3_vl, train: full, lr_scale: 0.1}   # the language model learns ten times slower
+  action: {kind: action_dit, hidden_dim: 1024, init: random, train: full}
+
+streams:
+  prompt: {tower: vlm,    data: [first_frame, instruction]}
+  action: {tower: action, data: action}
+  state:  {tower: action, data: proprio}
+
+reads:
+  prompt: [{from: prompt, pattern: causal}]
+  action: [prompt, action, state]
+  state:  [prompt, action, state]
+
+train:
+  - {name: act, noisy: [action]}
+
+infer:
+  act:
+    - {denoise: [action], steps: 10}
+
+losses:
+  - {stream: action, type: flow, weight: 1.0}
+  - stream: prompt             # the tokens the prediction is read from
+    type: depth
+    name: current_depth
+    target: first_frame        # the current frame instead of a future one
+    estimator: ./checkpoints/depth-anything-v2-small
+    views: 2
+    grid: 8
+    patch: 4
+    metric: mse
+    weight: 0.5
+    training_only: true

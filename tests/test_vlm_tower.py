@@ -447,6 +447,20 @@ def test_the_configs_to_compare_differ_in_one_place_each() -> None:
     assert alone["towers"]["action"] == frozen["towers"]["action"]
 
 
+def test_signal_arms_are_the_baseline_plus_the_loss_of_the_video_arm() -> None:
+    """Each arm, where present, differs from `action_only_qwen3vl` in one loss: the video arm's, read from the prompt."""
+    alone = config("action_only_qwen3vl")
+    for path in sorted((ROOT / "configs" / "xam").glob("signal_*_qwen3vl.yaml")):
+        arm = yaml.safe_load(path.read_text())
+        assert {key: value for key, value in arm.items() if key != "losses"} == {
+            key: value for key, value in alone.items() if key != "losses"
+        }, path.name
+        assert arm["losses"][:-1] == alone["losses"], path.name
+        video = yaml.safe_load((path.parent / path.name.replace("_qwen3vl", "_wan22")).read_text())["losses"][-1]
+        assert {**arm["losses"][-1], "stream": "obs"} == video, path.name
+        assert ModelSpec.from_dict(arm).check() == [], path.name
+
+
 def test_the_released_configs_build() -> None:
     for name in ("vla_qwen3vl", "jam_qwen3vl", "action_only_qwen3vl", "vla_layer_qwen3vl"):
         raw = config(name)

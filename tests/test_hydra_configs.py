@@ -59,7 +59,7 @@ def spec(name: str) -> dict:
 
 def test_tasks_without_a_future_differ_from_fastwam_in_the_spec_and_the_evaluation() -> None:
     """Evaluation during training generates the future video, which these models do not do."""
-    names = sorted(path.stem[len("libero_xam_"):-len("_wan22")] for path in (ROOT / "configs" / "task").glob("libero_xam_signal_*.yaml"))
+    names = sorted(path.stem[len("libero_xam_"):-len("_wan22")] for path in (ROOT / "configs" / "task").glob("libero_xam_signal_*_wan22.yaml"))
     for name in ("action_only", "jam", *names):
         base = composed("libero_xam_fastwam_wan22")
         task = composed(f"libero_xam_{name}_wan22")
@@ -100,7 +100,11 @@ def test_language_model_tasks_compose_without_a_text_encoder() -> None:
     sys.path.insert(0, str(ROOT / "src"))
     from openxam.core.spec import KNOWN_SHAPES
 
-    for name in ("vla", "jam", "action_only", "vla_layer"):
+    signals = sorted(
+        path.stem[len("libero_xam_"):-len("_qwen3vl")]
+        for path in (ROOT / "configs" / "task").glob("libero_xam_signal_*_qwen3vl.yaml")
+    )
+    for name in ("vla", "jam", "action_only", "vla_layer", *signals):
         config = composed(f"libero_xam_{name}_qwen3vl")
         model, data = config["model"], config["data"]["train"]
         assert model["spec"] == f"{name}_qwen3vl" and model["_target_"] == "openxam.runtime.create_xam"

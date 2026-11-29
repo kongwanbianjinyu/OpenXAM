@@ -1,0 +1,38 @@
+# Action only on Qwen3-VL-2B, plus a head that predicts the depth of a future frame from the
+# prompt tokens. The loss is the one `signal_depth_wan22` has, read from the prompt instead
+# of the current frame; the model without it is `action_only_qwen3vl`.
+towers:
+  vlm:    {kind: qwen3_vl, train: full, lr_scale: 0.1}   # the language model learns ten times slower
+  action: {kind: action_dit, hidden_dim: 1024, init: random, train: full}
+
+streams:
+  prompt: {tower: vlm,    data: [first_frame, instruction]}
+  action: {tower: action, data: action}
+  state:  {tower: action, data: proprio}
+
+reads:
+  prompt: [{from: prompt, pattern: causal}]
+  action: [prompt, action, state]
+  state:  [prompt, action, state]
+
+train:
+  - {name: act, noisy: [action]}
+
+infer:
+  act:
+    - {denoise: [action], steps: 10}
+
+losses:
+  - {stream: action, type: flow, weight: 1.0}
+  - stream: prompt             # the tokens the prediction is read from
+    type: depth                # depth from a frozen monocular estimator, as patches
+    name: future_depth
+    target: future_frames
+    frames: [-1]               # the last frame of the clip
+    estimator: ./checkpoints/depth-anything-v2-small
+    views: 2                   # two cameras side by side in a frame
+    grid: 8                    # 8 x 8 target tokens per frame
+    patch: 4
+    metric: mse
+    weight: 0.5
+    training_only: true
