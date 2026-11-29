@@ -92,6 +92,23 @@ def test_settings_that_moved_into_the_spec_agree() -> None:
     assert spec("mot_idm_wan22")["train"][0]["sometimes_noisy"]["future_c"] == idm["video_cond_noise_prob"]
 
 
+
+def test_language_model_tasks_compose_without_a_text_encoder() -> None:
+    """A language tower reads the instruction itself, in the shape the spec knows for it."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from openxam.core.spec import KNOWN_SHAPES
+
+    for name in ("vla", "jam"):
+        config = composed(f"libero_xam_{name}_qwen3vl")
+        model, data = config["model"], config["data"]["train"]
+        assert model["spec"] == f"{name}_qwen3vl" and model["_target_"] == "openxam.runtime.create_xam"
+        shape = KNOWN_SHAPES[spec(model["spec"])["towers"]["vlm"]["kind"]]
+        assert (model["backbone"]["num_layers"], model["backbone"]["num_heads"]) == (shape.layers, shape.heads)
+        assert data["text_embedding_cache_dir"] is None and data["text_encoder_id"] is None
+        assert config["eval_every"] == 0
+        assert model["action_dit_config"]["action_dim"] == 7 and model["state_dim"] == 8
+
+
 if __name__ == "__main__":
     for name, check in sorted(globals().items()):
         if name.startswith("test_"):

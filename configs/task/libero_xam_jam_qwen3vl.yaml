@@ -1,0 +1,27 @@
+# @package _global_
+
+# JAM on Qwen3-VL-2B: the language tower is trained, and predicts features of a future frame.
+defaults:
+  - override /data: libero
+  - override /model: xam_jam_qwen3vl
+  - _self_
+
+batch_size: 16
+num_workers: 8
+
+lr_scheduler_type: cosine
+learning_rate: 1e-4
+max_steps: 20000
+log_every: 100
+save_every: 2000
+# Evaluation during training generates the future video, which this model does not do.
+eval_every: 0
+
+gradient_accumulation_steps: 1
+weight_decay: 1e-2
+resume: null
+
+# The language tower reads the instruction itself, so samples carry no text-encoder output.
+data:
+  train:
+    text_embedding_cache_dir: null

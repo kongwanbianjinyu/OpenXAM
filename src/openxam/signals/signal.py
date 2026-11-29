@@ -83,7 +83,13 @@ class FutureSignal(nn.Module):
             return F.smooth_l1_loss(prediction, target, reduction="none").mean(dim=-1)
         return F.mse_loss(prediction, target, reduction="none").mean(dim=-1)
 
-    def forward(self, tokens: Tensor, video: Tensor, image_is_pad: Optional[Tensor] = None) -> Tensor:
+    def forward(
+        self,
+        tokens: Tensor,
+        video: Tensor,
+        image_is_pad: Optional[Tensor] = None,
+        token_mask: Optional[Tensor] = None,
+    ) -> Tensor:
         """The loss of one batch.
 
         Args:
@@ -91,6 +97,8 @@ class FutureSignal(nn.Module):
             video: ``[B, 3, T, H, W]`` in [-1, 1], the clip the model was given.
             image_is_pad: optional ``[B, T]``, True for frames past the end of an episode.
                 Their predictions are left out of the loss.
+            token_mask: optional ``[B, L]``, True for real tokens, when samples are padded
+                to a common length. The prediction does not read the padded ones.
         """
         size, length = video.shape[0], video.shape[2]
         indices = [frame % length for frame in self.frames]
@@ -106,7 +114,7 @@ class FutureSignal(nn.Module):
             target = target.reshape(size, -1, self.target.token_dim)
             if self.normalize_target:
                 target = F.layer_norm(target, target.shape[-1:])
-            distance = self._distance(self.predictor(tokens.float()), target)
+            distance = self._distance(self.predictor(tokens.float(), token_mask), target)
             if image_is_pad is None:
                 return distance.mean()
             real = ~image_is_pad[:, indices].to(device=tokens.device, dtype=torch.bool)

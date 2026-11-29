@@ -1,0 +1,5 @@
+defaults:
+  - xam_vla_qwen3vl
+  - _self_
+
+spec: jam_qwen3vl

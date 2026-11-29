@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
+import torch
 from torch import Tensor, nn
 
 from openxam.core.plan import Plan
@@ -19,6 +20,11 @@ class TowerState:
     frame_tokens: int = 1
     extras: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def valid(self) -> Optional[Tensor]:
+        """Which tokens are real, as [B, S], when some samples are padded. None means all of them."""
+        return self.extras.get("valid")
+
 
 class Tower(nn.Module):
     """A stack of layers that one or more streams run through.
@@ -32,8 +38,10 @@ class Tower(nn.Module):
     num_layers: int
     num_heads: int
     head_dim: int
+    token_dim: int  # the width of a token, which need not be heads times head size
     attention_backend: str
     use_gradient_checkpointing: bool = False
+    takes_instruction: bool = False  # True for a tower that reads the instruction as its own tokens
 
     def prepare(self, sample: Mapping[str, Any]) -> dict[str, Any]:
         """Turn a raw batch into clean model inputs."""
@@ -103,6 +111,14 @@ class Tower(nn.Module):
         """Which of this tower's tokens others may read as features. None means all of them."""
         return None
 
+    def as_features(self, layer: int, x: Tensor, state: TowerState) -> Tensor:
+        """The output of one layer, as another tower reads it. By default unchanged."""
+        return x
+
+    def encode_text(self, prompts: Any) -> Optional[tuple[Tensor, Tensor]]:
+        """The instructions as this tower reads them itself, with their mask. None: it reads no text."""
+        return None
+
     def checkpoint_parts(self) -> dict[str, nn.Module]:
         """This tower's trained modules, by the name a checkpoint gives them."""
         raise NotImplementedError
@@ -116,6 +132,32 @@ class Context:
     mask: Optional[Tensor]
     projected: bool = False
     kv_cache: Optional[tuple] = None
+
+
+def visible_keys(mask: Any, valid: Optional[Tensor]) -> Any:
+    """The attention mask once padded keys are hidden: ``mask`` itself when no sample is padded.
+
+    ``mask`` is the structure every sample shares, [Q, K] or None for everything, and
+    ``valid`` says per sample which keys are real, [B, K]. The result is then [B, Q, K].
+    """
+    if valid is None:
+        return mask
+    if mask is None:
+        return valid[:, None, :]
+    return mask.dense.to(valid.device)[None] & valid[:, None, :]
+
+
+def key_validity(states: Any, batch: int, device: torch.device) -> Optional[Tensor]:
+    """Which keys of these towers, laid end to end, are real. None when every one is."""
+    states = list(states)
+    if all(state.valid is None for state in states):
+        return None
+    parts = []
+    for state in states:
+        length = sum(state.lengths.values())
+        real = state.valid
+        parts.append(torch.ones(batch, length, dtype=torch.bool, device=device) if real is None else real.to(device))
+    return torch.cat(parts, dim=1)
 
 
 def shared_timestep(

@@ -1,0 +1,5 @@
+defaults:
+  - xam_vla_qwen3vl
+  - _self_
+
+spec: vla_layer_qwen3vl

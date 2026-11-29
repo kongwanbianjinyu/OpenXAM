@@ -32,7 +32,7 @@ from openxam.model.helpers.batching import (
     validate_batch_inputs,
 )
 from openxam.signals import build_signals
-from openxam.towers.base import Context, Tower, TowerState
+from openxam.towers.base import Context, Tower, TowerState, key_validity
 from openxam.utils.logging_config import get_logger
 
 from .driver import attention_structure, run_layers
@@ -106,6 +106,9 @@ class XAMModel(nn.Module):
         _check_towers(towers, plans)
         mixed = any(len(group) > 1 for plan in plans for group in plan.groups)
         video, action = towers.get("video"), towers.get("action")
+        # Diffusion transformers that attend to each other keep EasyWAM's MoT layout. Anything
+        # else, a language tower among them, saves each tower's trained parts by name.
+        mixed = mixed and all(hasattr(tower, "dit") for tower in towers.values())
 
         # Registered in this order so parameter names match EasyWAM's, which LoRA checkpoints rely on.
         if mixed:
@@ -125,8 +128,16 @@ class XAMModel(nn.Module):
         self.state_encoder = getattr(action, "state_encoder", None) if mixed else None
         self.towers = nn.ModuleDict(dict(towers))
         # Future signals. Registered last, so a spec without them has the parameters it had before.
-        self.signals = build_signals(spec, {name: tower.num_heads * tower.head_dim for name, tower in towers.items()})
+        self.signals = build_signals(spec, {name: tower.token_dim for name, tower in towers.items()})
         self._action_free_checked = False
+        # A tower that reads the instruction itself, as a language model does, replaces the text encoder.
+        readers = [name for name, tower in towers.items() if tower.takes_instruction]
+        if len(readers) > 1:
+            raise ValueError(f"One tower reads the instruction, got {readers}.")
+        self.text_tower = readers[0] if readers else None
+        self.uses_text_context = any(
+            read.source not in spec.towers for tower in spec.towers.values() for read in tower.context
+        )
 
         self.backbone_name = backbone_name or getattr(self.video_dit, "backbone_name", None)
         self.model_variant = model_variant
@@ -170,6 +181,8 @@ class XAMModel(nn.Module):
         return self.train_plans[self.mode_names[index]]
 
     def _training_context(self, sample: Mapping[str, Any]) -> Context:
+        if not self.uses_text_context:
+            return Context(None, None)  # no tower reads a text encoder
         if "context" not in sample or "context_mask" not in sample:
             raise ValueError("Training requires `sample['context']` and `sample['context_mask']`.")
         mask = elide_fully_valid_attention_mask(sample["context_mask"])
@@ -217,7 +230,10 @@ class XAMModel(nn.Module):
 
     @staticmethod
     def _stream_tokens(plan: Plan, tower: str, stream: str, tokens: Tensor, state: TowerState) -> Tensor:
-        """The tokens of one stream, cut out of the sequence of its tower."""
+        """The tokens of one stream, cut out of the sequence of its tower.
+
+        ``tokens`` is anything laid out along the tower's sequence: its tokens, or which are real.
+        """
         start = 0
         for name in plan.streams:
             if plan.towers[name] != tower:
@@ -268,7 +284,10 @@ class XAMModel(nn.Module):
                     continue
                 name = plan.towers[loss.stream]
                 read = self._stream_tokens(plan, name, loss.stream, tokens[name], states[name])
-                value = self.signals[loss.label](read, sample["video"], sample.get("image_is_pad"))
+                real = states[name].valid
+                if real is not None:
+                    real = self._stream_tokens(plan, name, loss.stream, real, states[name])
+                value = self.signals[loss.label](read, sample["video"], sample.get("image_is_pad"), real)
                 label = loss.label
             elif loss.type != FLOW:
                 raise NotImplementedError(f"Loss type {loss.type!r} is not implemented yet.")
@@ -294,6 +313,9 @@ class XAMModel(nn.Module):
     # ---- inference ----
 
     def encode_prompt(self, prompt: Union[str, Sequence[str]]) -> tuple[Tensor, Tensor]:
+        if self.text_tower is not None:
+            prompts = [prompt] if isinstance(prompt, str) else list(prompt)
+            return self.towers[self.text_tower].encode_text(prompts)
         if self.text_encoder is None:
             raise ValueError(
                 "Prompt encoding requires a loaded text encoder. "
@@ -351,7 +373,6 @@ class XAMModel(nn.Module):
         else:
             context = context.to(device=self.device, dtype=self.torch_dtype, non_blocking=True)
             context_mask = context_mask.to(device=self.device, dtype=torch.bool, non_blocking=True)
-        context_mask = prepare_key_padding_mask(context_mask)
 
         request: dict[str, Any] = {
             "batch_size": batch_size,
@@ -360,8 +381,15 @@ class XAMModel(nn.Module):
             "num_video_frames": num_video_frames,
             "seed": seed,
             "rand_device": rand_device,
-            "context": self._tower_contexts(context, context_mask),
         }
+        if self.text_tower is not None:
+            # The instruction is part of a tower's own tokens, and no tower cross-attends to text.
+            request["instruction"] = (context, context_mask)
+            request["context"] = {
+                name: Context(None, None, True) for name in self.towers if name not in self.spec.feature_reads
+            }
+        else:
+            request["context"] = self._tower_contexts(context, prepare_key_padding_mask(context_mask))
         if proprio is not None:
             if proprio.ndim == 3:
                 proprio = proprio[:, 0]  # a history of states: the model reads the first one
@@ -381,8 +409,12 @@ class XAMModel(nn.Module):
         latents: Mapping[str, Tensor],
         timesteps: Mapping[str, Tensor],
         states: Mapping[str, TowerState],
-    ) -> tuple[StructuredAttentionMask, tuple[Segment, ...], Optional[list]]:
-        """Compile a group's attention structure and run its towers that stay fixed, once."""
+    ) -> tuple[StructuredAttentionMask, tuple[Segment, ...], Optional[list], Optional[Tensor]]:
+        """Compile a group's attention structure and run its towers that stay fixed, once.
+
+        Returns the mask and segments of the rows that move, and the keys and values of the
+        fixed towers with which of them are real.
+        """
         fixed = {
             name: self.towers[name].embed_step(plan, request, latents, timesteps)
             for name in group
@@ -390,7 +422,7 @@ class XAMModel(nn.Module):
         }
         segments, mask = attention_structure(plan, {**fixed, **states}, self.device)
         if not fixed:
-            return mask, segments, None
+            return mask, segments, None, None
         if tuple(fixed) != group[: len(fixed)]:
             raise NotImplementedError("Towers that stay fixed must come first in the sequence.")
         fixed_length = sum(sum(state.lengths.values()) for state in fixed.values())
@@ -405,6 +437,7 @@ class XAMModel(nn.Module):
             mask.slice(fixed_length, mask.shape[0]),
             tuple(segment for segment in segments if segment.query_start >= fixed_length),
             cached_kv,
+            key_validity(fixed.values(), request["batch_size"], self.device),
         )
 
     def _predict_step(
@@ -416,6 +449,7 @@ class XAMModel(nn.Module):
         mask: StructuredAttentionMask,
         segments: Sequence[Segment],
         cached_kv: Optional[list],
+        cached_valid: Optional[Tensor],
         capture: Mapping[str, int],
     ) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
         tokens, _, features = run_layers(
@@ -424,6 +458,7 @@ class XAMModel(nn.Module):
             mask,
             segments,
             cached_kv=cached_kv,
+            cached_valid=cached_valid,
             capture=capture,
             stop_after_capture=not solved,
         )
@@ -496,8 +531,9 @@ class XAMModel(nn.Module):
                 predictions.update(found)
                 for reader, read in plan.features.items():
                     if read.source in features:
+                        real = states[read.source].valid if read.source in states else None
                         request["context"][reader] = self._feature_context(
-                            reader, read, features[read.source], None, self.inference_cross_kv_reuse
+                            reader, read, features[read.source], real, self.inference_cross_kv_reuse
                         )
             for stream in solved:
                 stepped = owner[stream].infer_scheduler.step(predictions[stream], schedules[stream][1][step], latents[stream])
@@ -706,7 +742,7 @@ class XAMModel(nn.Module):
     def save_checkpoint(self, path: str, optimizer: Any = None, step: Optional[int] = None) -> None:
         from openxam.model.component.lora import build_lora_checkpoint_payload, has_lora
 
-        if has_lora(self.video_dit):
+        if self.video_dit is not None and has_lora(self.video_dit):
             payload = build_lora_checkpoint_payload(self, step=step)
         else:
             payload = {

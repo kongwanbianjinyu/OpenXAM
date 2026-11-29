@@ -98,11 +98,15 @@ class RobotVideoDataset(torch.utils.data.Dataset):
             if text_embedding_cache_dir is None
             else Path(text_embedding_cache_dir).expanduser()
         )
-        if text_encoder_id is None or not str(text_encoder_id).strip():
+        # Without a cache directory the model reads the instruction itself (a language tower),
+        # and samples carry no text-encoder output.
+        if self.text_embedding_cache_dir is not None and (
+            text_encoder_id is None or not str(text_encoder_id).strip()
+        ):
             raise ValueError(
                 "`text_encoder_id` must be provided by the model configuration."
             )
-        self.text_encoder_id = str(text_encoder_id)
+        self.text_encoder_id = None if text_encoder_id is None else str(text_encoder_id)
         self.text_embedding_dtype = (
             None
             if mixed_precision is None
@@ -260,19 +264,17 @@ class RobotVideoDataset(torch.utils.data.Dataset):
             task = self.override_instruction
         instruction = DEFAULT_PROMPT.format(task=task)
 
-        context, context_mask = self._get_cached_text_context(instruction)
-
         data = {
             "video": video,
             "action": action,
             "proprio": proprio,
             "prompt": instruction,
-            "context": context,
-            "context_mask": context_mask,
             "image_is_pad": image_is_pad,
             "action_is_pad": sample["action_is_pad"],
             "proprio_is_pad": sample["proprio_is_pad"],
         }
+        if self.text_embedding_cache_dir is not None:
+            data["context"], data["context_mask"] = self._get_cached_text_context(instruction)
         if "has_action" in sample:  # False marks action-free video: the model withholds its actions
             data["has_action"] = torch.tensor(bool(sample["has_action"]))
         if "action_dim_is_pad" in sample:

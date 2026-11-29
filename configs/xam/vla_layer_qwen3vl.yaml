@@ -1,0 +1,25 @@
+# A GR00T-style VLA: the action tower cross-attends to one layer of a frozen VLM.
+# The two towers do not share attention, so the action tower keeps a shape of its own.
+towers:
+  vlm:    {kind: qwen3_vl, train: frozen}
+  action: {kind: action_dit, hidden_dim: 1024, init: random, train: full, context: [{from: vlm, layer: 11}]}
+
+streams:
+  prompt: {tower: vlm,    data: [first_frame, instruction]}
+  action: {tower: action, data: action}
+  state:  {tower: action, data: proprio}
+
+reads:
+  prompt: [{from: prompt, pattern: causal}]
+  action: [action, state]
+  state:  [action, state]
+
+train:
+  - {name: act, noisy: [action]}
+
+infer:
+  act:
+    - {denoise: [action], steps: 10}
+
+losses:
+  - {stream: action, type: flow}

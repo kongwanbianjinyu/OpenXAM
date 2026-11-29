@@ -1,0 +1,14 @@
+name: qwen3_vl_2b
+# Qwen3-VL-2B-Instruct in the Hugging Face layout: 28 layers, 16 heads of 128, tokens 2048 wide.
+pretrained_path: ./checkpoints/Qwen3-VL-2B-Instruct
+# The language tower reads the instruction itself: no text encoder and no cached text embeddings.
+load_text_encoder: false
+tokenizer_max_len: null
+text_encoder_id: null
+attention_backend: sdpa
+use_gradient_checkpointing: false
+num_layers: 28
+num_heads: 16
+attn_head_dim: 128
+hidden_dim: 2048
+freq_dim: 256

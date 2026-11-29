@@ -29,6 +29,7 @@ class DiTTower(Tower):
         self.num_layers = len(dit.blocks)
         self.num_heads = int(dit.num_heads)
         self.head_dim = int(dit.attn_head_dim)
+        self.token_dim = int(dit.hidden_dim)
         self.attention_backend = normalize_attention_backend(dit.attention_backend)
 
     @property

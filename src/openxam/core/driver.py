@@ -14,7 +14,7 @@ from openxam.model.component.attention import (
     build_structured_attention_mask,
     run_attention,
 )
-from openxam.towers.base import Tower, TowerState
+from openxam.towers.base import Tower, TowerState, key_validity, visible_keys
 
 from .plan import Plan, Segment
 
@@ -45,27 +45,50 @@ def _attend_cutting_gradients(
     q: Tensor,
     k: Tensor,
     v: Tensor,
+    mask: StructuredAttentionMask,
     segments: Sequence[Segment],
+    valid: Optional[Tensor],
     num_heads: int,
     backend: str,
 ) -> Tensor:
-    """Attention one segment at a time, so some keys and values can be detached."""
+    """Attention in which some rows read some keys and values detached.
+
+    Rows that cut nothing run together, in one call per run of such rows. Each segment
+    that cuts a read runs on its own, on the keys it reads.
+    """
     outputs = []
-    for segment in segments:
-        keys, values = [], []
+    index = 0
+    while index < len(segments):
+        segment = segments[index]
+        if not segment.no_grad:
+            last = index
+            while last + 1 < len(segments) and not segments[last + 1].no_grad:
+                last += 1
+            rows = (segment.query_start, segments[last].query_end)
+            visible = visible_keys(mask.slice(rows[0], rows[1]), valid)
+            outputs.append(
+                run_attention(q[:, rows[0] : rows[1]], k, v, num_heads=num_heads, attention_mask=visible, backend=backend)
+            )
+            index = last + 1
+            continue
+        keys, values, real = [], [], []
         for start, end in segment.key_ranges:
             held = (start, end) in segment.no_grad
             keys.append(k[:, start:end].detach() if held else k[:, start:end])
             values.append(v[:, start:end].detach() if held else v[:, start:end])
+            if valid is not None:
+                real.append(valid[:, start:end])
         outputs.append(
             run_attention(
                 q[:, segment.query_start : segment.query_end],
                 torch.cat(keys, dim=1),
                 torch.cat(values, dim=1),
                 num_heads=num_heads,
+                attention_mask=torch.cat(real, dim=1)[:, None, :] if real else None,
                 backend=backend,
             )
         )
+        index += 1
     return torch.cat(outputs, dim=1)
 
 
@@ -76,6 +99,7 @@ def run_layers(
     segments: Sequence[Segment],
     *,
     cached_kv: Optional[Sequence[tuple[Tensor, Tensor]]] = None,
+    cached_valid: Optional[Tensor] = None,
     keep_kv: bool = False,
     capture: Optional[Mapping[str, int]] = None,
     stop_after_capture: bool = False,
@@ -84,6 +108,7 @@ def run_layers(
 
     ``cached_kv`` holds the keys and values of towers that sit in front of these ones in
     the sequence and already ran. ``mask`` must then cover only the rows of ``towers``.
+    ``cached_valid`` says which of those cached keys are real, when some samples are padded.
     With ``keep_kv`` the keys and values of every layer come back for later reuse.
     ``capture`` names a layer per tower whose output comes back as that tower's features,
     and with ``stop_after_capture`` the layers after the last of them are skipped.
@@ -94,12 +119,24 @@ def run_layers(
     names = list(towers)
     first = towers[names[0]]
     capture = capture or {}
-    has_cut = any(segment.no_grad for segment in segments)
+    # Cutting a read only matters to gradients, so without them every row runs the plain way.
+    has_cut = torch.is_grad_enabled() and any(segment.no_grad for segment in segments)
     alone = len(names) == 1 and cached_kv is None and not keep_kv and not has_cut
     use_checkpoint = any(tower.use_gradient_checkpointing for tower in towers.values())
     layers = max(capture.values()) + 1 if capture and stop_after_capture else first.num_layers
     kept: list[tuple[Tensor, Tensor]] = []
     features: dict[str, Tensor] = {}
+
+    # Samples padded to a common length: their padded tokens must not be read as keys.
+    batch = states[names[0]].tokens.shape[0]
+    device = states[names[0]].tokens.device
+    valid = key_validity([states[name] for name in names], batch, device)
+    if cached_kv is not None and (valid is not None or cached_valid is not None):
+        own = sum(sum(states[name].lengths.values()) for name in names)
+        ahead = mask.shape[1] - own
+        front = torch.ones(batch, ahead, dtype=torch.bool, device=device) if cached_valid is None else cached_valid.to(device)
+        back = torch.ones(batch, own, dtype=torch.bool, device=device) if valid is None else valid
+        valid = torch.cat([front, back], dim=1)
 
     def whole_layer(layer: int, x: Tensor) -> tuple[Tensor]:
         visible = None if mask.is_fully_valid else mask
@@ -122,14 +159,14 @@ def run_layers(
             k = torch.cat([cached_kv[layer][0], k], dim=1)
             v = torch.cat([cached_kv[layer][1], v], dim=1)
         if has_cut:
-            mixed = _attend_cutting_gradients(q, k, v, segments, first.num_heads, first.attention_backend)
+            mixed = _attend_cutting_gradients(q, k, v, mask, segments, valid, first.num_heads, first.attention_backend)
         else:
             mixed = run_attention(
                 q,
                 k,
                 v,
                 num_heads=first.num_heads,
-                attention_mask=mask.to(device=q.device),
+                attention_mask=visible_keys(mask.to(device=q.device), valid),
                 backend=first.attention_backend,
             )
         outputs, start = [], 0
@@ -146,5 +183,11 @@ def run_layers(
             tokens = checkpoint(one_layer, layer, *tokens, use_reentrant=False)
         else:
             tokens = one_layer(layer, *tokens)
-        features.update({name: x for name, x in zip(names, tokens) if capture.get(name) == layer})
+        features.update(
+            {
+                name: towers[name].as_features(layer, x, states[name])
+                for name, x in zip(names, tokens)
+                if capture.get(name) == layer
+            }
+        )
     return dict(zip(names, tokens)), kept, features

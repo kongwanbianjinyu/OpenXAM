@@ -1,0 +1,29 @@
+defaults:
+  - backbone: qwen3_vl
+  - _self_
+
+_target_: openxam.runtime.create_xam
+spec: vla_qwen3vl
+model_variant: vla
+state_dim: ${data.train.processor.proprio_output_dim}
+projector_hidden_dim: 64
+
+# The action tower takes its depth and heads from the language tower when the two share
+# attention. `num_layers` here is its depth when it reads one layer through cross-attention.
+action_dit_config:
+  action_dim: ${data.train.processor.action_output_dim}
+  projector_hidden_dim: 64
+  hidden_dim: 1024
+  ffn_dim: 4096
+  num_heads: ${model.backbone.num_heads}
+  attn_head_dim: ${model.backbone.attn_head_dim}
+  num_layers: ${model.backbone.num_layers}
+  freq_dim: ${model.backbone.freq_dim}
+  eps: 1.0e-06
+  attention_backend: ${model.backbone.attention_backend}
+  use_gradient_checkpointing: ${model.backbone.use_gradient_checkpointing}
+
+action_scheduler:
+  train_shift: 5.0
+  infer_shift: 5.0
+  num_train_timesteps: 1000
