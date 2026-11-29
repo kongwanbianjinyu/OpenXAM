@@ -37,6 +37,16 @@ python scripts/train.py task=libero_xam_fastwam_future_wan22
 
 The loss is logged as `loss_future_dino` and `weighted_loss_future_dino`. Inference does not change: the predictor is used in training only.
 
+Three more configs on the same backbone differ from each other in one place, so they can be compared directly:
+
+| Config | Task | What the future does in training |
+| --- | --- | --- |
+| `action_only_wan22` | `libero_xam_action_only_wan22` | Nothing. The future is absent (`absent: [future]`) and the action loss stands alone |
+| `jam_wan22` | `libero_xam_jam_wan22` | The signal above is added to `action_only_wan22`. The video tower never generates the future |
+| `fastwam_wan22` | `libero_xam_fastwam_wan22` | The video tower generates it, and no signal is added |
+
+The first two tasks set `eval_every: 0`, because evaluation during training generates the future video.
+
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `stream` | The stream whose tokens the prediction is read from | required |

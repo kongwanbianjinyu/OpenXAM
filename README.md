@@ -37,8 +37,8 @@ With backbone and action readout fixed, the future can take five roles. Dashed p
 
 | Role | Config in `configs/xam/` | State |
 | --- | --- | --- |
-| (a) No future | `vla_qwen3vl` | Config checks pass; needs the vision-language tower to run |
-| (b) Regress it | `jam_qwen3vl`, and `fastwam_future_wan22`, which adds (b) to (c) | The first needs the vision-language tower. The second runs in CPU tests |
+| (a) No future | `vla_qwen3vl`, and `action_only_wan22` on the video backbone | The first needs the vision-language tower. The second runs in CPU tests |
+| (b) Regress it | `jam_qwen3vl` and `jam_wan22`; `fastwam_future_wan22` adds (b) to (c) | The first needs the vision-language tower. The other two run in CPU tests |
 | (c) Generate it, then drop it | `fastwam_wan22` | Matches EasyWAM, also with released weights on a GPU |
 | (d) Generate it with the action | `mot_joint_wan22` | Matches EasyWAM on small random models |
 | (e) Generate it first | `mot_idm_wan22` | Matches EasyWAM on small random models |

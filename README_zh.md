@@ -37,8 +37,8 @@
 
 | 角色 | `configs/xam/` 里的配置 | 状态 |
 | --- | --- | --- |
-| (a) 没有未来 | `vla_qwen3vl` | 配置检查通过；要等视觉语言塔才能跑 |
-| (b) 回归 | `jam_qwen3vl`；以及 `fastwam_future_wan22`，它在 (c) 上加了 (b) | 前者要等视觉语言塔；后者在 CPU 测试里能跑 |
+| (a) 没有未来 | `vla_qwen3vl`；以及视频骨干上的 `action_only_wan22` | 前者要等视觉语言塔；后者在 CPU 测试里能跑 |
+| (b) 回归 | `jam_qwen3vl` 和 `jam_wan22`；`fastwam_future_wan22` 在 (c) 上加了 (b) | 第一个要等视觉语言塔；后两个在 CPU 测试里能跑 |
 | (c) 生成后丢掉 | `fastwam_wan22` | 和 EasyWAM 一致，用发布的权重在 GPU 上也一致 |
 | (d) 和动作一起生成 | `mot_joint_wan22` | 在小的随机模型上和 EasyWAM 一致 |
 | (e) 先生成未来 | `mot_idm_wan22` | 在小的随机模型上和 EasyWAM 一致 |

@@ -55,6 +55,16 @@ def spec(name: str) -> dict:
     return yaml.safe_load((ROOT / "configs" / "xam" / f"{name}.yaml").read_text())
 
 
+def test_tasks_without_a_future_differ_from_fastwam_in_the_spec_and_the_evaluation() -> None:
+    """Evaluation during training generates the future video, which these models do not do."""
+    for name in ("action_only", "jam"):
+        base = composed("libero_xam_fastwam_wan22")
+        task = composed(f"libero_xam_{name}_wan22")
+        assert (base["model"].pop("spec"), task["model"].pop("spec")) == ("fastwam_wan22", f"{name}_wan22")
+        assert (base.pop("eval_every"), task.pop("eval_every")) == (1000, 0)
+        assert base == task, name
+
+
 def test_each_new_task_differs_from_the_old_one_only_in_the_model_entry() -> None:
     for new_name, (old_name, spec_name, variant) in TASKS.items():
         old = composed(f"libero_easywam_{old_name}_wan22")

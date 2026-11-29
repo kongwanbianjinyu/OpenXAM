@@ -112,9 +112,13 @@ class WanTower(DiTTower):
     def add_noise(self, batch: dict[str, Any], plan: Plan, timesteps: dict) -> None:
         latents = batch["latents"]
         scheduler = self.train_scheduler
-        for _, future in self.clips:
+        for first, future in self.clips:
             state = plan.states.get(future)
-            if state == CLEAN:
+            if state is None and first in plan.states:
+                # The future is absent: the clip is the current frame alone, as it is when acting.
+                frame = latents[:, :, 0:1]
+                batch["clips"][future] = Noised(frame, frame.new_zeros(frame.shape[0]))
+            elif state == CLEAN:
                 batch["clips"][future] = Noised(latents, latents.new_zeros(latents.shape[0]))
             elif state == NOISY:
                 noise = self._noise(latents)
@@ -215,6 +219,8 @@ class WanTower(DiTTower):
         tail = pad[:, 1:].view(pad.shape[0], -1, factor).all(dim=2)
         latent_pad = torch.cat([pad[:, :1], tail], dim=1)
         frames = int(state.extras["meta"]["grid_size"][0])
+        if frames == 1:  # the current frame alone
+            latent_pad = latent_pad[:, :1]
         if latent_pad.shape[1] != frames:
             raise ValueError(f"Video padding covers {latent_pad.shape[1]} latent frames, the clip has {frames}.")
         return (~latent_pad).repeat_interleave(state.frame_tokens, dim=1)

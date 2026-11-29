@@ -1,0 +1,39 @@
+# JAM on Wan2.2: the action-only model, plus a head that predicts features of a future frame
+# from the tokens of the current frame. The head is used in training only, and the video
+# tower never generates the future. It differs from `action_only_wan22` in the last loss.
+towers:
+  video:  {kind: wan22, train: full, context: [text], noise_first_frame: true}
+  action: {kind: action_dit, hidden_dim: 1024, init: from_video, train: full, context: [text]}
+
+streams:
+  text:   {encoder: umt5}
+  obs:    {tower: video,  data: first_frame}
+  future: {tower: video,  data: future_frames}
+  action: {tower: action, data: action}
+  state:  {tower: action, data: proprio}
+
+reads:
+  obs:    [obs]
+  future: [obs, future]
+  action: [obs, action, state]
+  state:  [obs, action, state]
+
+train:
+  - {name: act, noisy: [action], absent: [future]}
+
+infer:
+  act:
+    - {denoise: [action], absent: [future], steps: 10}
+
+losses:
+  - {stream: action, type: flow, weight: 1.0}
+  - stream: obs                # the tokens the prediction is read from
+    type: feature              # patch features from a frozen encoder
+    name: future_dino
+    target: future_frames
+    frames: [-1]               # the last frame of the clip
+    encoder: ./checkpoints/dinov2-small
+    grid: 4                    # 4 x 4 target tokens per frame
+    metric: cosine
+    weight: 0.5
+    training_only: true

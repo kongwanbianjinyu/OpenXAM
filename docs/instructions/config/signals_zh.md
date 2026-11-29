@@ -37,6 +37,16 @@ python scripts/train.py task=libero_xam_fastwam_future_wan22
 
 损失在日志里叫 `loss_future_dino` 和 `weighted_loss_future_dino`。推理不变：预测头只在训练时用。
 
+同一个骨干上还有三份配置，两两只差一处，可以直接对比：
+
+| 配置 | task | 训练时未来做什么 |
+| --- | --- | --- |
+| `action_only_wan22` | `libero_xam_action_only_wan22` | 什么都不做。未来不出现（`absent: [future]`），只有动作损失 |
+| `jam_wan22` | `libero_xam_jam_wan22` | 在 `action_only_wan22` 上加上面这个信号。视频塔从不生成未来 |
+| `fastwam_wan22` | `libero_xam_fastwam_wan22` | 视频塔生成未来，不加信号 |
+
+前两个 task 设了 `eval_every: 0`，因为训练中的评估要生成未来视频。
+
 | 选项 | 意思 | 默认 |
 | --- | --- | --- |
 | `stream` | 预测从哪一路的 token 读出 | 必填 |

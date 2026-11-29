@@ -152,7 +152,7 @@ def test_signal_trains_the_tower_it_reads() -> None:
 
 def _signal_inputs(net, sample):
     """The current-frame tokens of the video tower for one batch, with gradients."""
-    plan = net.train_plans["joint"]
+    plan = net.train_plans[net.mode_names[0]]
     towers = net._towers_of(plan.active_towers)
     text = net._training_context(sample)
     batches = {name: tower.prepare(sample) for name, tower in towers.items()}
@@ -172,7 +172,7 @@ def test_stream_tokens_are_cut_at_the_streams_place() -> None:
     net = model(PIXEL)
     net.train()
     read, _, _ = _signal_inputs(net, tiny.batch())
-    plan = net.train_plans["joint"]
+    plan = net.train_plans[net.mode_names[0]]
     assert read.shape[0] == 2 and read.shape[2] == net.towers["video"].num_heads * net.towers["video"].head_dim
     try:
         net._stream_tokens(plan, "video", "action", read, type("S", (), {"lengths": {}})())
@@ -421,6 +421,73 @@ def test_action_labels_from_a_file() -> None:
             except (KeyError, ValueError):
                 continue
             raise AssertionError("a wrong split must be refused")
+
+
+# ---- the future left out of training ----
+
+
+def _action_loss(net, sample) -> torch.Tensor:
+    """The action loss with the action's noise drawn from one seed, whatever was drawn before it."""
+    tower = net.towers["action"]
+    draw = tower.add_noise
+
+    def seeded(*args):
+        torch.manual_seed(3)
+        return draw(*args)
+
+    net.train()
+    with mock.patch.object(tower, "add_noise", seeded):
+        _, logs = net.training_loss(sample)
+    return logs["loss_action"]
+
+
+def test_action_only_trains_the_action_loss_that_fastwam_trains() -> None:
+    """In FastWAM the action reads the current frame only, so leaving the future out changes no action loss."""
+    fastwam, alone = model(), model(name="action_only_wan22")
+    alone.dit.load_state_dict(fastwam.dit.state_dict())
+    sample = tiny.batch()
+    assert torch.allclose(_action_loss(fastwam, sample), _action_loss(alone, sample), atol=1e-5)
+    loss, logs, _ = tiny.run_training(alone, sample)
+    assert set(logs) == {"loss_action", "weighted_loss_action"}
+    assert torch.allclose(loss, logs["loss_action"])
+    assert torch.equal(tiny.act(fastwam, sample), tiny.act(alone, sample))
+
+
+def test_action_only_still_trains_the_video_tower() -> None:
+    net = model(name="action_only_wan22")
+    net.train()
+    torch.manual_seed(0)
+    loss, _ = net.training_loss(tiny.batch())
+    video = [p for p in net.video_dit.parameters() if p.requires_grad]
+    grads = torch.autograd.grad(loss, video, allow_unused=True)
+    assert any(grad is not None and bool(grad.abs().sum() > 0) for grad in grads)
+
+
+def test_a_signal_needs_no_future_tokens() -> None:
+    """JAM: a head predicts the future from the current frame, and the tower never sees the future."""
+    plain, signal = model(name="action_only_wan22"), model(PIXEL, name="action_only_wan22")
+    signal.dit.load_state_dict(plain.dit.state_dict())
+    sample = tiny.batch()
+    base, _, _ = tiny.run_training(plain, sample)
+    loss, logs, _ = tiny.run_training(signal, sample)
+    assert set(logs) == {"loss_action", "weighted_loss_action", "loss_pixel_obs", "weighted_loss_pixel_obs"}
+    assert torch.allclose(loss, base + logs["weighted_loss_pixel_obs"], atol=1e-6)
+    assert torch.equal(tiny.act(plain, sample), tiny.act(signal, sample))
+    value = signal.signals["pixel_obs"](*_signal_inputs(signal, sample))
+    video = [p for p in signal.video_dit.parameters() if p.requires_grad]
+    grads = torch.autograd.grad(value, video, allow_unused=True)
+    assert any(grad is not None and bool(grad.abs().sum() > 0) for grad in grads)
+
+
+def test_the_three_wan_configs_differ_in_one_place_each() -> None:
+    fastwam, alone, jam = config("fastwam_wan22"), config("action_only_wan22"), config("jam_wan22")
+    assert all(alone[key] == fastwam[key] for key in ("towers", "streams", "reads"))
+    assert alone["losses"] == [loss for loss in fastwam["losses"] if loss["stream"] != "future"]
+    assert {key: value for key, value in jam.items() if key != "losses"} == {
+        key: value for key, value in alone.items() if key != "losses"
+    }
+    assert jam["losses"][:-1] == alone["losses"] and jam["losses"][-1]["type"] == "feature"
+    assert jam["losses"][-1] == config("fastwam_future_wan22")["losses"][-1]
 
 
 if __name__ == "__main__":

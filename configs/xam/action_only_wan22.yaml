@@ -1,0 +1,29 @@
+# Action only on Wan2.2: FastWAM with the future left out of training as well as inference.
+# The video tower sees the current frame alone and no loss is placed on the future, so this
+# is the model every future signal on this backbone is compared against.
+towers:
+  video:  {kind: wan22, train: full, context: [text], noise_first_frame: true}
+  action: {kind: action_dit, hidden_dim: 1024, init: from_video, train: full, context: [text]}
+
+streams:
+  text:   {encoder: umt5}
+  obs:    {tower: video,  data: first_frame}
+  future: {tower: video,  data: future_frames}
+  action: {tower: action, data: action}
+  state:  {tower: action, data: proprio}
+
+reads:
+  obs:    [obs]
+  future: [obs, future]
+  action: [obs, action, state]
+  state:  [obs, action, state]
+
+train:
+  - {name: act, noisy: [action], absent: [future]}
+
+infer:
+  act:
+    - {denoise: [action], absent: [future], steps: 10}
+
+losses:
+  - {stream: action, type: flow, weight: 1.0}
