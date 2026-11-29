@@ -1142,7 +1142,11 @@ class EasyWAMTrainer:
                 data_iter = iter(self.train_loader)
                 continue
 
-            with self.accelerator.accumulate(self.model):
+            # Between synchronizations `accumulate(model)` enters the model's `no_sync`. A DeepSpeed
+            # engine has one too, but refuses to step inside it, and it counts accumulated steps
+            # itself. So under DeepSpeed, with several processes, `accumulate` gets no model to wrap.
+            accumulated = () if self.is_deepspeed else (self.model,)
+            with self.accelerator.accumulate(*accumulated):
                 forward_context = (
                     nullcontext() if self.is_deepspeed else self.accelerator.autocast()
                 )
