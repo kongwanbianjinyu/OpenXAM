@@ -18,7 +18,7 @@ from openxam.towers.unified import UnifiedTower
 from openxam.towers.wan import FUTURE_FRAMES, WanTower
 
 from .model import XAMModel
-from .spec import FRAME_CAUSAL, ModelSpec
+from .spec import ABSENT, FRAME_CAUSAL, ModelSpec
 
 SPEC_DIR = Path(__file__).resolve().parents[3] / "configs" / "xam"
 
@@ -125,6 +125,7 @@ def build_model(
                 infer_video,
                 clips=video_clips(spec),
                 noise_first_frame=noise_first_frame,
+                encode_future=any(mode.state(future) != ABSENT for mode in spec.train for _, future in video_clips(spec)),
             ),
             "action": _action_tower(
                 spec,

@@ -2,12 +2,12 @@
 
 [中文](signals_zh.md) | [Configuration index](README.md) | [Back to README](../../../README.md)
 
-A future signal is a quantity of the future that a model is trained to predict from the tokens of one stream: the features of a later frame, or its pixels. It is one entry under `losses` in a model spec (`configs/xam/*.yaml`). Together with the towers, the action labels and the inference program, it is one of the four things a comparison can vary while the rest stays fixed:
+A future signal is a quantity of the future that a model is trained to predict from the tokens of one stream: the features of a later frame, its pixels, its depth, or the optical flow into it. It is one entry under `losses` in a model spec (`configs/xam/*.yaml`). Together with the towers, the action labels and the inference program, it is one of the four things a comparison can vary while the rest stays fixed:
 
 | Axis | Where it is set |
 | --- | --- |
 | Backbone | `towers` in the spec |
-| Future signal | a `feature` or `pixel` entry under `losses` |
+| Future signal | a `feature`, `pixel`, `depth` or `optical_flow` entry under `losses` |
 | Share of demonstrations with actions | `action_label_fraction` or `action_label_file` of the dataset |
 | Inference budget | the `infer` program and its `steps` |
 
@@ -50,18 +50,24 @@ The first two tasks set `eval_every: 0`, because evaluation during training gene
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `stream` | The stream whose tokens the prediction is read from | required |
-| `type` | `feature`: patch features of a frozen vision encoder. `pixel`: the frame at low resolution, no extra model | required |
-| `target` | What is predicted. `future_frames` is the only target so far | required |
-| `frames` | Frames of the clip to predict. 0 is the current frame, -1 the last | `[-1]` |
+| `type` | `feature`: patch features of a frozen vision encoder. `pixel`: the frame at low resolution, no extra model. `depth`: depth from a frozen monocular estimator. `optical_flow`: flow from a frozen RAFT model | required |
+| `target` | `future_frames`: the quantity of later frames. `first_frame`: the same quantity of the current frame, as a control for whether the future is what helps | required |
+| `frames` | With `future_frames`, the frames of the clip to predict. 1 is the first frame after the current one, -1 the last | `[-1]` |
 | `name` | Name in the logs and in checkpoints | `<type>_<stream>` |
 | `weight` | Multiplier in the total loss | 1.0 |
 | `metric` | `mse`, `cosine` or `smooth_l1` | `mse` |
 | `normalize_target` | Standardize each target token over its channels | `false` |
 | `predictor` | `{dim, depth, heads, dropout}` of the query predictor | `{512, 2, 8, 0.0}` |
-| `grid` | Target tokens per frame are `grid × grid` | 4 (`feature`), 8 (`pixel`) |
+| `grid` | Target tokens per frame are `grid × grid` | 4 (`feature`), 8 (others) |
 | `encoder` | `feature`: path or Hugging Face id of the encoder, such as DINOv2 or SigLIP | required |
-| `image_size` | `feature`: side the frame is resized to | the encoder's |
-| `patch` | `pixel`: side of one pixel patch | 4 |
+| `estimator` | `depth`: path or Hugging Face id of a depth model, such as Depth Anything V2. `optical_flow`: path of a torchvision RAFT checkpoint | required |
+| `image_size` | Side the frame, or each view, is resized to for the frozen model | the encoder's (`feature`), 518 (`depth`), 224 (`optical_flow`) |
+| `patch` | `pixel`, `depth`, `optical_flow`: side of one patch of the low-resolution map | 4 |
+| `views` | `depth`, `optical_flow`: cameras placed side by side in a frame. Each is processed on its own | 1 |
+| `reference` | `optical_flow`: `previous` measures flow from the frame before the chosen one, the motion at that time. `current` measures it from the current frame | `previous` |
+| `model`, `iterations`, `unit` | `optical_flow`: `raft_large` or `raft_small`, its refinement steps, and the share of the image side that counts as a flow of 1 | `raft_large`, 12, 0.05 |
+
+Depth has no absolute scale, so each depth map is shifted to zero median and scaled to unit mean absolute deviation before it becomes the target.
 
 The frozen encoder is not trained and is not written into checkpoints. It is loaded when the first training batch arrives.
 

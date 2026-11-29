@@ -9,13 +9,18 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from openxam.core.spec import FEATURE, PIXEL, LossSpec, ModelSpec, Problem, SpecError
+from openxam.core.spec import DEPTH, FEATURE, OPTICAL_FLOW, PIXEL, LossSpec, ModelSpec, Problem, SpecError
 
 from .predictors import QueryPredictor
-from .targets import PixelPatchTarget, VisionFeatureTarget
+from .targets import DepthTarget, OpticalFlowTarget, PixelPatchTarget, VisionFeatureTarget
 
 # Loss type -> the class that computes its target.
-TARGETS: dict[str, Callable] = {FEATURE: VisionFeatureTarget, PIXEL: PixelPatchTarget}
+TARGETS: dict[str, Callable] = {
+    FEATURE: VisionFeatureTarget,
+    PIXEL: PixelPatchTarget,
+    DEPTH: DepthTarget,
+    OPTICAL_FLOW: OpticalFlowTarget,
+}
 
 METRICS = ("mse", "cosine", "smooth_l1")
 # Options every signal takes; all others are handed to its target.
@@ -37,6 +42,7 @@ class FutureSignal(nn.Module):
     Options in the loss entry, besides those of the target:
 
         frames:            frames of the clip to predict. 0 is the current frame, -1 the last. Default [-1].
+                           With ``target: first_frame`` the current frame is the target instead.
         metric:            ``mse`` (default), ``cosine`` or ``smooth_l1``.
         normalize_target:  standardize each target token over its channels first.
         predictor:         ``{dim, depth, heads, dropout}`` of the query predictor.
@@ -90,7 +96,14 @@ class FutureSignal(nn.Module):
         indices = [frame % length for frame in self.frames]
         with torch.autocast(device_type=tokens.device.type, enabled=False):
             frames = video[:, :, indices].to(device=tokens.device).transpose(1, 2).flatten(0, 1)
-            target = self.target(frames).reshape(size, -1, self.target.token_dim)
+            reference = getattr(self.target, "reference", None)
+            if reference is None:
+                target = self.target(frames)
+            else:  # a target measured against an earlier frame, such as optical flow
+                before = [0 if reference == "current" else max(index - 1, 0) for index in indices]
+                earlier = video[:, :, before].to(device=tokens.device).transpose(1, 2).flatten(0, 1)
+                target = self.target(frames, earlier)
+            target = target.reshape(size, -1, self.target.token_dim)
             if self.normalize_target:
                 target = F.layer_norm(target, target.shape[-1:])
             distance = self._distance(self.predictor(tokens.float()), target)

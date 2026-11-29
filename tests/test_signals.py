@@ -266,6 +266,108 @@ def test_a_new_target_is_one_class() -> None:
         register_target("pixel", PixelPatchTarget)
 
 
+def test_depth_target_with_a_local_estimator() -> None:
+    from transformers import DepthAnythingConfig, DepthAnythingForDepthEstimation, Dinov2Config, DPTImageProcessor
+
+    with tempfile.TemporaryDirectory() as folder:
+        backbone = Dinov2Config(hidden_size=16, num_hidden_layers=2, num_attention_heads=2, image_size=28,
+                                patch_size=14, out_features=["stage1", "stage2"], reshape_hidden_states=False)
+        estimator = DepthAnythingConfig(backbone_config=backbone, patch_size=14, reassemble_hidden_size=16,
+                                        reassemble_factors=[1, 0.5], neck_hidden_sizes=[8, 8], fusion_hidden_size=8,
+                                        head_hidden_size=4)
+        DepthAnythingForDepthEstimation(estimator).save_pretrained(folder)
+        DPTImageProcessor().save_pretrained(folder)
+        entry = {"stream": "obs", "type": "depth", "target": "future_frames", "estimator": folder, "views": 2,
+                 "grid": 2, "patch": 2, "image_size": 28, "predictor": PREDICTOR}
+        net = model(entry)
+        signal = net.signals["depth_obs"]
+        assert signal.target._frozen == []  # the estimator loads with the first batch
+        loss, logs, _ = tiny.run_training(net, tiny.batch())
+        assert torch.isfinite(logs["loss_depth_obs"]) and torch.isfinite(loss)
+        assert not any("target" in key for key in net.signals.state_dict())  # the frozen estimator is not saved
+        tokens = signal.target(torch.rand(3, 3, 32, 32) * 2 - 1)
+        assert tokens.shape == (3, 4, 4)
+        # Depth has no scale: each view is centred on its median before the patches are cut.
+        frames = torch.rand(2, 3, 32, 32) * 2 - 1
+        left = signal.target(torch.cat([frames[:, :, :, :16], frames[:, :, :, :16]], dim=-1))
+        other = signal.target(torch.cat([frames[:, :, :, :16], -frames[:, :, :, :16]], dim=-1))
+        # With a 2 x 2 grid the left view is the first column: tokens 0 and 2. The other view does not change it.
+        assert torch.allclose(left[:, [0, 2]], other[:, [0, 2]], atol=1e-5)
+        assert not torch.allclose(left[:, [1, 3]], other[:, [1, 3]], atol=1e-5)
+
+
+def test_optical_flow_target_with_local_weights() -> None:
+    from torchvision.models.optical_flow import raft_small
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = str(Path(folder) / "raft.pth")
+        torch.manual_seed(0)
+        torch.save(raft_small(weights=None).state_dict(), path)
+        entry = {"stream": "obs", "type": "optical_flow", "target": "future_frames", "estimator": path,
+                 "model": "raft_small", "grid": 2, "patch": 2, "image_size": 128, "iterations": 2,
+                 "predictor": PREDICTOR}
+        net = model(entry)
+        signal = net.signals["optical_flow_obs"]
+        assert signal.target.token_dim == 8 and signal.target._frozen == []
+        loss, logs, _ = tiny.run_training(net, tiny.batch())
+        assert torch.isfinite(logs["loss_optical_flow_obs"]) and torch.isfinite(loss)
+        assert not any("target" in key for key in net.signals.state_dict())
+        later, earlier = torch.rand(2, 3, 32, 32) * 2 - 1, torch.rand(2, 3, 32, 32) * 2 - 1
+        assert signal.target(later, earlier).shape == (2, 4, 8)
+        assert not torch.allclose(signal.target(later, earlier), signal.target(later, later))
+
+
+def test_a_target_measured_against_an_earlier_frame() -> None:
+    """Optical flow starts from the frame before the chosen one, or from the current frame."""
+
+    class Difference:
+        tokens_per_frame, token_dim = 1, 1
+
+        def __init__(self, reference: str = "previous"):
+            self.reference = reference
+
+        def __call__(self, frames, earlier):
+            return (frames - earlier).float().mean(dim=(1, 2, 3)).view(-1, 1, 1)
+
+    register_target("pixel", Difference)
+    try:
+        video = torch.zeros(1, 3, tiny.FRAMES, 8, 8)
+        for index in range(tiny.FRAMES):
+            video[:, :, index] = float(index * index)  # frame k is k squared everywhere
+        last = tiny.FRAMES - 1
+        for reference, expected in (("previous", last**2 - (last - 1) ** 2), ("current", last**2)):
+            entry = {"stream": "obs", "type": "pixel", "target": "future_frames", "reference": reference,
+                     "predictor": PREDICTOR}
+            signal = FutureSignal(ModelSpec.from_dict(config("fastwam_wan22", entry)).losses[-1], hidden_dim=8)
+            seen = []
+            with mock.patch.object(signal, "_distance", lambda prediction, target: seen.append(target) or target[..., 0]):
+                signal(torch.randn(1, 5, 8), video)
+            assert float(seen[0]) == float(expected), reference
+    finally:
+        from openxam.signals.targets import PixelPatchTarget
+
+        register_target("pixel", PixelPatchTarget)
+
+
+def test_the_current_frame_can_be_the_target() -> None:
+    """The control for a future signal: the same quantity of the frame the model already sees."""
+    entry = {**PIXEL, "target": "first_frame", "name": "now"}
+    net = model(entry)
+    assert spec("fastwam_wan22", entry).losses[-1].frames == (0,)
+    sample = tiny.batch()
+    signal = net.signals["now"]
+    seen = []
+    with mock.patch.object(signal, "_distance", lambda prediction, target: seen.append(target) or target.mean(dim=-1)):
+        signal(*_signal_inputs(net, sample))
+    assert torch.allclose(seen[0], signal.target(sample["video"][:, :, 0]))
+    # A stream may read the frame it describes, so this is not a leak; flow into the current frame is refused.
+    assert codes(spec("fastwam_wan22", entry)) == []
+    assert codes(spec("fastwam_wan22", {**entry, "frames": [0]})) == ["signal"]
+    flow = {"stream": "obs", "type": "optical_flow", "target": "first_frame", "estimator": "x"}
+    assert codes(spec("fastwam_wan22", flow)) == ["signal"]
+    assert codes(spec("fastwam_wan22", {"stream": "obs", "type": "depth", "target": "future_frames"})) == ["signal"]
+
+
 # ---- inference, parameters, checkpoints, trainer ----
 
 
@@ -446,6 +548,9 @@ def test_action_only_trains_the_action_loss_that_fastwam_trains() -> None:
     fastwam, alone = model(), model(name="action_only_wan22")
     alone.dit.load_state_dict(fastwam.dit.state_dict())
     sample = tiny.batch()
+    # Without a future in training, the VAE encodes the current frame alone, as it does when acting.
+    assert fastwam.towers["video"].encode_future and not alone.towers["video"].encode_future
+    assert alone.towers["video"].prepare(sample)["latents"].shape[2] == 1
     assert torch.allclose(_action_loss(fastwam, sample), _action_loss(alone, sample), atol=1e-5)
     loss, logs, _ = tiny.run_training(alone, sample)
     assert set(logs) == {"loss_action", "weighted_loss_action"}

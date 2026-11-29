@@ -26,11 +26,19 @@ FLOW = "flow"
 MASKED = "masked"
 FEATURE = "feature"
 PIXEL = "pixel"
-LOSS_TYPES = (FLOW, MASKED, FEATURE, PIXEL)
+DEPTH = "depth"
+OPTICAL_FLOW = "optical_flow"  # `flow` is the flow-matching loss
+LOSS_TYPES = (FLOW, MASKED, FEATURE, PIXEL, DEPTH, OPTICAL_FLOW)
 NOISE_LOSSES = (FLOW, MASKED)
 # Future signals: a quantity computed from the data is predicted from the tokens of a stream.
-SIGNAL_LOSSES = (FEATURE, PIXEL)
-SIGNAL_TARGETS = ("future_frames",)
+SIGNAL_LOSSES = (FEATURE, PIXEL, DEPTH, OPTICAL_FLOW)
+# What a signal's quantity is computed from. `first_frame` makes the same quantity of the
+# current frame the target: the control for "is it the future that helps?".
+FUTURE_FRAMES_TARGET = "future_frames"
+CURRENT_FRAME_TARGET = "first_frame"
+SIGNAL_TARGETS = (FUTURE_FRAMES_TARGET, CURRENT_FRAME_TARGET)
+# The frozen model each signal type needs, by the option that names it.
+SIGNAL_MODELS = {FEATURE: "encoder", DEPTH: "estimator", OPTICAL_FLOW: "estimator"}
 ACTION_DATA = "action"
 
 CLEAN = "clean"
@@ -328,6 +336,8 @@ class LossSpec:
     @property
     def frames(self) -> tuple:
         """Which frames of the clip a signal predicts. Frame 0 is the current one; -1 is the last."""
+        if self.options.get("target") == CURRENT_FRAME_TARGET:
+            return (0,)
         frames = self.options.get("frames", (-1,))
         return tuple(frames) if isinstance(frames, (list, tuple)) else (frames,)
 
@@ -630,16 +640,25 @@ class ModelSpec:
             if target not in SIGNAL_TARGETS:
                 problems.append(Problem("signal", f"{where}: unknown target {target!r}; available: {list(SIGNAL_TARGETS)}"))
                 continue
-            if loss.type == FEATURE and "encoder" not in loss.options:
-                problems.append(Problem("signal", f"{where}: a feature signal needs `encoder`"))
+            needs = SIGNAL_MODELS.get(loss.type)
+            if needs is not None and needs not in loss.options:
+                kind = loss.type.replace("_", " ")
+                problems.append(Problem("signal", f"{where}: a{'n' if kind[0] in 'aeiou' else ''} {kind} signal needs `{needs}`"))
+            modes = [mode for mode in self.train if mode.state(loss.stream) != ABSENT]
+            if not modes:
+                problems.append(Problem("signal", f"{where}: {loss.stream} is absent in every training mode"))
+            if target == CURRENT_FRAME_TARGET:
+                # A quantity of the present. The stream may read the frame; there is nothing to leak.
+                if "frames" in loss.options:
+                    problems.append(Problem("signal", f"{where}: `target: first_frame` is the current frame; drop `frames`"))
+                if loss.type == OPTICAL_FLOW:
+                    problems.append(Problem("signal", f"{where}: optical flow is the motion into a later frame; use `target: future_frames`"))
+                continue
             bad = [f for f in loss.frames if isinstance(f, bool) or not isinstance(f, int) or f == 0]
             if bad or not loss.frames:
                 problems.append(
                     Problem("signal", f"{where}: `frames` lists future frames of the clip, such as [-1] or [4, 8]; got {list(loss.frames)}")
                 )
-            modes = [mode for mode in self.train if mode.state(loss.stream) != ABSENT]
-            if not modes:
-                problems.append(Problem("signal", f"{where}: {loss.stream} is absent in every training mode"))
             if loss.options.get("may_see_target", False):
                 continue
             for mode in modes:

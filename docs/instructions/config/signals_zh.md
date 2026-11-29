@@ -2,12 +2,12 @@
 
 [English](signals.md) | [配置索引](README_zh.md) | [返回 README](../../../README_zh.md)
 
-未来信号是训练时让模型从某一路 token 预测的一个未来量：之后某一帧的特征，或者它的像素。它是模型配置（`configs/xam/*.yaml`）里 `losses` 下的一项。它和塔、动作标签、推理程序一起，是做对比时可以单独改动、其余保持不变的四个轴：
+未来信号是训练时让模型从某一路 token 预测的一个未来量：之后某一帧的特征、像素、深度，或者流向它的光流。它是模型配置（`configs/xam/*.yaml`）里 `losses` 下的一项。它和塔、动作标签、推理程序一起，是做对比时可以单独改动、其余保持不变的四个轴：
 
 | 轴 | 在哪里设置 |
 | --- | --- |
 | 骨干 | 配置里的 `towers` |
-| 未来信号 | `losses` 下的 `feature` 或 `pixel` 项 |
+| 未来信号 | `losses` 下的 `feature`、`pixel`、`depth` 或 `optical_flow` 项 |
 | 带动作的示范占多少 | 数据集的 `action_label_fraction` 或 `action_label_file` |
 | 推理预算 | `infer` 程序和它的 `steps` |
 
@@ -50,18 +50,24 @@ python scripts/train.py task=libero_xam_fastwam_future_wan22
 | 选项 | 意思 | 默认 |
 | --- | --- | --- |
 | `stream` | 预测从哪一路的 token 读出 | 必填 |
-| `type` | `feature`：冻结视觉编码器的 patch 特征。`pixel`：低分辨率的画面本身，不需要额外模型 | 必填 |
-| `target` | 预测什么。目前只有 `future_frames` | 必填 |
-| `frames` | 预测这段视频的哪几帧。0 是当前帧，-1 是最后一帧 | `[-1]` |
+| `type` | `feature`：冻结视觉编码器的 patch 特征。`pixel`：低分辨率的画面本身，不需要额外模型。`depth`：冻结的单目深度模型给出的深度。`optical_flow`：冻结的 RAFT 模型给出的光流 | 必填 |
+| `target` | `future_frames`：之后几帧的这个量。`first_frame`：当前帧的同一个量，用来对照起作用的是不是未来 | 必填 |
+| `frames` | 用 `future_frames` 时，预测这段视频的哪几帧。1 是当前帧之后的第一帧，-1 是最后一帧 | `[-1]` |
 | `name` | 日志和权重里的名字 | `<type>_<stream>` |
 | `weight` | 在总损失里的系数 | 1.0 |
 | `metric` | `mse`、`cosine` 或 `smooth_l1` | `mse` |
 | `normalize_target` | 每个目标 token 在通道上做标准化 | `false` |
 | `predictor` | 查询式预测头的 `{dim, depth, heads, dropout}` | `{512, 2, 8, 0.0}` |
-| `grid` | 每帧的目标 token 数是 `grid × grid` | 4（`feature`），8（`pixel`） |
+| `grid` | 每帧的目标 token 数是 `grid × grid` | 4（`feature`），8（其他） |
 | `encoder` | `feature`：编码器的路径或 Hugging Face 名字，比如 DINOv2、SigLIP | 必填 |
-| `image_size` | `feature`：画面缩放到的边长 | 编码器自己的 |
-| `patch` | `pixel`：一个像素块的边长 | 4 |
+| `estimator` | `depth`：深度模型的路径或 Hugging Face 名字，比如 Depth Anything V2。`optical_flow`：torchvision RAFT 权重文件的路径 | 必填 |
+| `image_size` | 送进冻结模型前，画面或每个视角缩放到的边长 | 编码器自己的（`feature`），518（`depth`），224（`optical_flow`） |
+| `patch` | `pixel`、`depth`、`optical_flow`：低分辨率图上一个块的边长 | 4 |
+| `views` | `depth`、`optical_flow`：一帧里左右拼接的相机数。每个视角单独处理 | 1 |
+| `reference` | `optical_flow`：`previous` 从所选帧的前一帧算光流，也就是那个时刻的运动。`current` 从当前帧算 | `previous` |
+| `model`、`iterations`、`unit` | `optical_flow`：`raft_large` 或 `raft_small`、迭代次数、光流长度为 1 对应画面边长的多少 | `raft_large`、12、0.05 |
+
+深度没有绝对尺度，所以每张深度图先减去中位数、除以平均绝对偏差，再作为目标。
 
 冻结的编码器不参与训练，也不写进权重。它在第一个训练批到来时才加载。
 

@@ -53,6 +53,9 @@ class WanTower(DiTTower):
 
     ``noise_first_frame`` draws noise for the current frame too and discards it. It changes
     only which random numbers land where, and matches the EasyWAM classes that do so.
+
+    ``encode_future`` is False for a model whose training never uses the future frames. The
+    VAE then encodes the current frame alone, as it does when acting.
     """
 
     def __init__(
@@ -64,8 +67,10 @@ class WanTower(DiTTower):
         *,
         clips: Sequence[tuple[str, str]] = ((CURRENT_FRAME, FUTURE_FRAMES),),
         noise_first_frame: bool = False,
+        encode_future: bool = True,
     ):
         super().__init__(dit)
+        self.encode_future = encode_future
         self.vae = vae
         self.train_scheduler = train_scheduler
         self.infer_scheduler = infer_scheduler
@@ -94,6 +99,8 @@ class WanTower(DiTTower):
             raise ValueError(f"`video` must be [B, 3, T, H, W], got {tuple(video.shape)}")
         if video.shape[2] % 4 != 1 or video.shape[2] <= 1:
             raise ValueError(f"Video length must satisfy T % 4 == 1 and T > 1, got {video.shape[2]}")
+        if not self.encode_future:
+            video = video[:, :, :1]
         video = video.to(device=self.device, dtype=self.dtype, non_blocking=True)
         with torch.no_grad():
             latents = self.vae.encode(video, device=self.device)
