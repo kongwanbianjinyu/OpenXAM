@@ -1,0 +1,5 @@
+defaults:
+  - xam_fastwam_wan22
+  - _self_
+
+spec: signal_depth_wan22

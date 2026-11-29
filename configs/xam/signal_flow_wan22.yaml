@@ -1,0 +1,41 @@
+# Action only on Wan2.2, plus a head that predicts the optical flow into a future frame from
+# the tokens of the current frame. Flow comes from a frozen RAFT model and runs from the frame
+# before the chosen one, so it is the motion at that time. The head is used in training only.
+towers:
+  video:  {kind: wan22, train: full, context: [text], noise_first_frame: true}
+  action: {kind: action_dit, hidden_dim: 1024, init: from_video, train: full, context: [text]}
+
+streams:
+  text:   {encoder: umt5}
+  obs:    {tower: video,  data: first_frame}
+  future: {tower: video,  data: future_frames}
+  action: {tower: action, data: action}
+  state:  {tower: action, data: proprio}
+
+reads:
+  obs:    [obs]
+  future: [obs, future]
+  action: [obs, action, state]
+  state:  [obs, action, state]
+
+train:
+  - {name: act, noisy: [action], absent: [future]}
+
+infer:
+  act:
+    - {denoise: [action], absent: [future], steps: 10}
+
+losses:
+  - {stream: action, type: flow, weight: 1.0}
+  - stream: obs
+    type: optical_flow         # flow from a frozen RAFT model, as patches
+    name: future_flow
+    target: future_frames
+    frames: [-1]               # the motion into the last frame of the clip
+    estimator: ./checkpoints/raft_large.pth
+    views: 2
+    grid: 8
+    patch: 4
+    metric: mse
+    weight: 0.5
+    training_only: true

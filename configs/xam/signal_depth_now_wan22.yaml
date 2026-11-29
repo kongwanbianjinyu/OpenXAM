@@ -1,0 +1,39 @@
+# The control for `signal_depth_wan22`: the same head and estimator, but the depth of the frame
+# the model already sees. If this helps as much, the gain is from depth, not from the future.
+towers:
+  video:  {kind: wan22, train: full, context: [text], noise_first_frame: true}
+  action: {kind: action_dit, hidden_dim: 1024, init: from_video, train: full, context: [text]}
+
+streams:
+  text:   {encoder: umt5}
+  obs:    {tower: video,  data: first_frame}
+  future: {tower: video,  data: future_frames}
+  action: {tower: action, data: action}
+  state:  {tower: action, data: proprio}
+
+reads:
+  obs:    [obs]
+  future: [obs, future]
+  action: [obs, action, state]
+  state:  [obs, action, state]
+
+train:
+  - {name: act, noisy: [action], absent: [future]}
+
+infer:
+  act:
+    - {denoise: [action], absent: [future], steps: 10}
+
+losses:
+  - {stream: action, type: flow, weight: 1.0}
+  - stream: obs
+    type: depth
+    name: current_depth
+    target: first_frame        # the current frame instead of a future one
+    estimator: ./checkpoints/depth-anything-v2-small
+    views: 2
+    grid: 8
+    patch: 4
+    metric: mse
+    weight: 0.5
+    training_only: true

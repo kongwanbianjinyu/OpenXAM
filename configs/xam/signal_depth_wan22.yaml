@@ -1,0 +1,41 @@
+# Action only on Wan2.2, plus a head that predicts the depth of a future frame from the tokens
+# of the current frame. Depth comes from a frozen monocular estimator; the head is used in
+# training only. It differs from `jam_wan22` in what the future is.
+towers:
+  video:  {kind: wan22, train: full, context: [text], noise_first_frame: true}
+  action: {kind: action_dit, hidden_dim: 1024, init: from_video, train: full, context: [text]}
+
+streams:
+  text:   {encoder: umt5}
+  obs:    {tower: video,  data: first_frame}
+  future: {tower: video,  data: future_frames}
+  action: {tower: action, data: action}
+  state:  {tower: action, data: proprio}
+
+reads:
+  obs:    [obs]
+  future: [obs, future]
+  action: [obs, action, state]
+  state:  [obs, action, state]
+
+train:
+  - {name: act, noisy: [action], absent: [future]}
+
+infer:
+  act:
+    - {denoise: [action], absent: [future], steps: 10}
+
+losses:
+  - {stream: action, type: flow, weight: 1.0}
+  - stream: obs                # the tokens the prediction is read from
+    type: depth                # depth from a frozen monocular estimator, as patches
+    name: future_depth
+    target: future_frames
+    frames: [-1]               # the last frame of the clip
+    estimator: ./checkpoints/depth-anything-v2-small
+    views: 2                   # two cameras side by side in a frame
+    grid: 8                    # 8 x 8 target tokens per frame
+    patch: 4
+    metric: mse
+    weight: 0.5
+    training_only: true
