@@ -36,7 +36,8 @@ def _resolve_global_rank() -> int:
 
 
 def set_global_seed(seed: int, get_worker_init_fn: bool = False) -> Optional[Callable[[int], None]]:
-    assert np.iinfo(np.uint32).min < seed < np.iinfo(np.uint32).max, "Seed outside the np.uint32 bounds!"
+    # Zero is a seed: the experiment plan reports `seed=0` and `seed=1`.
+    assert np.iinfo(np.uint32).min <= seed < np.iinfo(np.uint32).max, "Seed outside the np.uint32 bounds!"
 
     os.environ["EXPERIMENT_GLOBAL_SEED"] = str(seed)
     global_rank = _resolve_global_rank()

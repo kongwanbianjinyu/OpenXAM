@@ -67,6 +67,17 @@ def settings(folder: str, steps: int):
     )
 
 
+def test_the_seeds_of_the_experiment_plan_are_accepted() -> None:
+    """The plan reports `seed=0` and `seed=1`; the seed check used to refuse zero."""
+    from openxam.utils.pytorch_utils import set_global_seed
+
+    for seed in (0, 1):
+        set_global_seed(seed)
+        first = torch.rand(3)
+        set_global_seed(seed)
+        assert torch.equal(first, torch.rand(3))
+
+
 def test_the_trainer_trains_and_saves_xam_model() -> None:
     model = tiny.built()
     before = {name: value.clone() for name, value in model.dit.state_dict().items()}
