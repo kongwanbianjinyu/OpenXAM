@@ -114,7 +114,10 @@ class FutureSignal(nn.Module):
             target = target.reshape(size, -1, self.target.token_dim)
             if self.normalize_target:
                 target = F.layer_norm(target, target.shape[-1:])
-            distance = self._distance(self.predictor(tokens.float(), token_mask), target)
+            # The predictor runs in the precision of its own weights: float32, or bfloat16 when the
+            # launcher converts the whole model, as DeepSpeed does. The loss is in float32 either way.
+            precision = next(self.predictor.parameters()).dtype
+            distance = self._distance(self.predictor(tokens.to(precision), token_mask).float(), target.float())
             if image_is_pad is None:
                 return distance.mean()
             real = ~image_is_pad[:, indices].to(device=tokens.device, dtype=torch.bool)

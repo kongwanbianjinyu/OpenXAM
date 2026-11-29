@@ -402,6 +402,21 @@ def test_checkpoints_keep_the_signal_predictors() -> None:
         second.load_checkpoint(path)  # and a checkpoint without signals still loads, with a warning
 
 
+def test_a_model_converted_to_bfloat16_trains_its_signal() -> None:
+    """The multi-GPU launcher (DeepSpeed) converts every weight to bfloat16, the predictors included."""
+    old = tiny.old_model(*tiny.tiny_modules(), dtype=torch.bfloat16)
+    net = tiny.new_model(old, config("fastwam_wan22", PIXEL))
+    net.signals.bfloat16()
+    assert next(net.signals.parameters()).dtype == torch.bfloat16
+    torch.manual_seed(0)
+    net.train()
+    loss, logs = net.training_loss(tiny.batch())
+    assert torch.isfinite(loss) and logs["loss_pixel_obs"].dtype == torch.float32
+    loss.backward()
+    assert any(parameter.grad is not None and parameter.grad.abs().sum() > 0 for parameter in net.signals.parameters())
+    assert any(parameter.grad is not None and parameter.grad.abs().sum() > 0 for parameter in net.towers["video"].parameters())
+
+
 def test_the_trainer_trains_and_logs_the_signal() -> None:
     net = model(PIXEL)
     EasyWAMTrainer._apply_dit_only_train_mode(net)
