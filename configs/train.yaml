@@ -38,6 +38,9 @@ seed: 42
 max_grad_norm: 1.0
 weight_decay: 0.0
 resume: null
+# Seconds since the epoch, or null. A run that reaches this time saves its state after the current
+# optimizer step and stops; start it again with `resume` set to that state. For time-limited jobs.
+deadline: null
 
 # execution
 # 1 preserves per-sample VAE execution; null processes the full batch.

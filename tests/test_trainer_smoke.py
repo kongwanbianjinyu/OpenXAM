@@ -131,12 +131,15 @@ def test_the_trainer_trains_and_saves_every_structure() -> None:
             assert torch.equal(structures.act(fresh, sample), structures.act(trained, sample)), name
 
 
-def trainer_for(folder: str, steps: int, save_every: int, resume=None) -> tuple[EasyWAMTrainer, Accelerator]:
+def trainer_for(
+    folder: str, steps: int, save_every: int, resume=None, deadline=None
+) -> tuple[EasyWAMTrainer, Accelerator]:
     AcceleratorState._reset_state(reset_partial_state=True)
     accelerator = Accelerator(cpu=True, mixed_precision="no", step_scheduler_with_optimizer=False)
     config = settings(folder, steps)
     config.save_every = save_every
     config.resume = resume
+    config.deadline = deadline
     return EasyWAMTrainer(tiny.built(), TinyDataset(), None, cfg=config, accelerator=accelerator), accelerator
 
 
@@ -161,6 +164,36 @@ def test_training_resumes_from_saved_state() -> None:
         trainer.train()
         accelerator.end_training()
         assert trainer.global_step == 4
+
+
+def test_a_run_out_of_time_saves_its_state_and_is_continued() -> None:
+    """A run with a deadline stops after the step it is in, leaves a whole state and no final
+    weights, and a later run started from that state finishes the remaining steps."""
+    import json
+    import time
+
+    with tempfile.TemporaryDirectory() as folder:
+        trainer, accelerator = trainer_for(folder, steps=4, save_every=4, deadline=time.time() - 1)
+        trainer.train()
+        accelerator.end_training()
+        assert trainer.global_step == 1
+        states = sorted(Path(folder).rglob("trainer_state.json"))
+        assert [state.parent.name for state in states] == ["step_000001"]
+        assert json.loads(states[0].read_text())["global_step"] == 1
+        assert not list(Path(folder).rglob("step_*.pt")), "a paused run has no weights file yet"
+        paused = {key: value.clone() for key, value in accelerator.unwrap_model(trainer.model).mot.state_dict().items()}
+
+        trainer, accelerator = trainer_for(folder, steps=4, save_every=4, resume=str(states[0].parent))
+        trainer._resume_or_load_checkpoint()
+        restored = accelerator.unwrap_model(trainer.model).mot.state_dict()
+        assert all(torch.equal(value, restored[key]) for key, value in paused.items())
+
+        far = time.time() + 3600
+        trainer, accelerator = trainer_for(folder, steps=4, save_every=4, resume=str(states[0].parent), deadline=far)
+        trainer.train()
+        accelerator.end_training()
+        assert trainer.global_step == 4
+        assert list(Path(folder).rglob("step_000004.pt"))
 
 
 if __name__ == "__main__":

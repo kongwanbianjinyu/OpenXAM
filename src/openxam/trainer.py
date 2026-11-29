@@ -138,6 +138,10 @@ class EasyWAMTrainer:
         self.seed = int(cfg.seed)
 
         self.resume = cfg.resume
+        # A run that has to fit a time slot. At this time (seconds since the epoch) it saves its
+        # state after the optimizer step it is in and returns; `resume` continues it later.
+        deadline = cfg.get("deadline", None)
+        self.deadline = None if deadline is None else float(deadline)
         self.mixed_precision = normalize_mixed_precision(cfg.mixed_precision)
         self.wandb_enabled = bool(cfg.wandb.enabled)
 
@@ -927,12 +931,13 @@ class EasyWAMTrainer:
             self.checkpoint_save_limit,
         )
 
-    def save_checkpoint(self):
+    def save_checkpoint(self, weights: bool = True):
+        """Save the weights for inference and the state to resume from; `weights=False` saves only the state."""
         step_tag = f"step_{self.global_step:06d}"
 
         self.accelerator.wait_for_everyone()
         ckpt_path = None
-        if self.accelerator.is_main_process:
+        if weights and self.accelerator.is_main_process:
             ckpt_path = self._save_weights_checkpoint(step_tag=step_tag)
         self.accelerator.wait_for_everyone()
 
@@ -942,7 +947,9 @@ class EasyWAMTrainer:
         if self.accelerator.is_main_process:
             logger.info("[ckpt] saving distributed state: %s", state_path)
         self.accelerator.save_state(output_dir=state_path)
+        self.accelerator.wait_for_everyone()
         if self.accelerator.is_main_process:
+            # Written last, after every process has finished: a state directory with this file is whole.
             self._save_trainer_state(state_path)
             logger.info(
                 "[ckpt] saved distributed state: path=%s elapsed=%.2fs",
@@ -956,6 +963,14 @@ class EasyWAMTrainer:
         self.accelerator.wait_for_everyone()
 
         return {"weights_path": ckpt_path, "state_path": state_path}
+
+    def _deadline_passed(self) -> bool:
+        """Whether the run is out of time. Every process has to stop after the same step, so they
+        share what their clocks say, and all stop as soon as one of them is past the deadline."""
+        if self.deadline is None:
+            return False
+        late = torch.tensor([float(time.time() >= self.deadline)], device=self.accelerator.device)
+        return bool(self.accelerator.gather(late).any())
 
     def load_training_state(self, state_dir: str):
         self.accelerator.load_state(input_dir=state_dir)
@@ -1332,6 +1347,19 @@ class EasyWAMTrainer:
                             "[done] max_steps reached step=%d weights=%s state=%s",
                             self.global_step,
                             ckpt_info["weights_path"],
+                            ckpt_info["state_path"],
+                        )
+                    return
+
+                if self._deadline_passed():
+                    progress_bar.close()
+                    if not checkpoint_saved_at_current_step:
+                        ckpt_info = self.save_checkpoint(weights=False)
+                    if self.accelerator.is_main_process:
+                        logger.info(
+                            "[pause] deadline reached step=%d/%d state=%s",
+                            self.global_step,
+                            self.max_steps,
                             ckpt_info["state_path"],
                         )
                     return
