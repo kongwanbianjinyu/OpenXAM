@@ -30,6 +30,7 @@ train:
   is_training_set: true
   skip_padding_as_possible: false
   concat_multi_camera: "horizontal"
+  video_augmentation: null # optional; see configs/data/augmentation/
   processor:
     _target_: openxam.data.lerobot.processors.wam_processor.WAMProcessor
     shape_meta: ${data.train.shape_meta}

@@ -52,6 +52,7 @@ class RobotVideoDataset(torch.utils.data.Dataset):
         action_label_fraction: Optional[float] = None,
         action_label_seed: int = 0,
         action_label_file: Optional[str] = None,
+        video_augmentation=None,
     ):
         if num_frames <= 1:
             raise ValueError(f"`num_frames` must be greater than 1, got {num_frames}.")
@@ -117,6 +118,14 @@ class RobotVideoDataset(torch.utils.data.Dataset):
         self.max_padding_retry = max_padding_retry
         self.concat_multi_camera = concat_multi_camera
         self.override_instruction = override_instruction
+        # Augmentation of the clips of the training set, per camera and before the cameras are put
+        # side by side. Hydra may have built it already; a mapping with `_target_` is built here.
+        if video_augmentation is None or not is_training_set:
+            self.video_augmentation = None
+        elif isinstance(video_augmentation, torch.nn.Module):
+            self.video_augmentation = video_augmentation
+        else:
+            self.video_augmentation = instantiate(video_augmentation)
 
         self.resize_transform = ResizeSmallestSideAspectPreserving(
             args={"img_w": self.video_size[1], "img_h": self.video_size[0]},
@@ -206,6 +215,8 @@ class RobotVideoDataset(torch.utils.data.Dataset):
             raise ValueError(
                 f"Sparse image padding length mismatch: expected {expected_video_frames}, got {image_is_pad.shape[0]}."
             )
+        if self.video_augmentation is not None:
+            cameras = self.video_augmentation(cameras)
         if self.concat_multi_camera == "robotwin":
             if len(cameras) != 3:
                 raise ValueError(
