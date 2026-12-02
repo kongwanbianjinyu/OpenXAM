@@ -9,9 +9,9 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from openxam.core.spec import DEPTH, FEATURE, OPTICAL_FLOW, PIXEL, LossSpec, ModelSpec, Problem, SpecError
+from openxam.core.spec import DEPTH, FEATURE, OPTICAL_FLOW, PIXEL, TOKEN_HEAD, LossSpec, ModelSpec, Problem, SpecError
 
-from .predictors import QueryPredictor
+from .predictors import QueryPredictor, TokenPredictor
 from .targets import DepthTarget, OpticalFlowTarget, PixelPatchTarget, VisionFeatureTarget
 
 # Loss type -> the class that computes its target.
@@ -24,7 +24,7 @@ TARGETS: dict[str, Callable] = {
 
 METRICS = ("mse", "cosine", "smooth_l1")
 # Options every signal takes; all others are handed to its target.
-COMMON_OPTIONS = ("name", "target", "frames", "metric", "normalize_target", "predictor", "may_see_target")
+COMMON_OPTIONS = ("name", "target", "frames", "metric", "normalize_target", "predictor", "may_see_target", "layer", "head")
 
 
 def register_target(loss_type: str, target_cls: Callable) -> None:
@@ -45,7 +45,11 @@ class FutureSignal(nn.Module):
                            With ``target: first_frame`` the current frame is the target instead.
         metric:            ``mse`` (default), ``cosine`` or ``smooth_l1``.
         normalize_target:  standardize each target token over its channels first.
-        predictor:         ``{dim, depth, heads, dropout}`` of the query predictor.
+        layer:             the layer of the tower whose output is read, counted from 0. Default: the last.
+        head:              ``query`` (default): learned queries, one per target token, read the stream's
+                           tokens. ``tokenwise``: every token of the stream predicts the target token at
+                           its place (the head of JAM); the target then needs the stream's token grid.
+        predictor:         ``{dim, depth, heads, dropout}`` of the head; ``tokenwise`` also takes ``ffn_dim``.
     """
 
     def __init__(self, loss: LossSpec, hidden_dim: int):
@@ -68,12 +72,19 @@ class FutureSignal(nn.Module):
                                    f"{sorted(accepted | set(COMMON_OPTIONS))}")]
             )
         self.target = target_cls(**target_options)  # a plain object: nothing to train or to save
-        self.predictor = QueryPredictor(
-            hidden_dim,
-            self.target.token_dim,
-            num_queries=len(self.frames) * self.target.tokens_per_frame,
-            **dict(options.get("predictor") or {}),
-        )
+        self.label = where
+        self.tokenwise = loss.head == TOKEN_HEAD
+        if self.tokenwise:
+            self.predictor = TokenPredictor(
+                hidden_dim, self.target.token_dim, num_frames=len(self.frames), **dict(options.get("predictor") or {})
+            )
+        else:
+            self.predictor = QueryPredictor(
+                hidden_dim,
+                self.target.token_dim,
+                num_queries=len(self.frames) * self.target.tokens_per_frame,
+                **dict(options.get("predictor") or {}),
+            )
 
     def _distance(self, prediction: Tensor, target: Tensor) -> Tensor:
         """Distance of every predicted token to its target, ``[B, K]``."""
@@ -102,6 +113,12 @@ class FutureSignal(nn.Module):
         """
         size, length = video.shape[0], video.shape[2]
         indices = [frame % length for frame in self.frames]
+        if self.tokenwise and tokens.shape[1] != self.target.tokens_per_frame:
+            raise ValueError(
+                f"{self.label}: `head: tokenwise` predicts one target token per token of the stream, but the "
+                f"stream has {tokens.shape[1]} tokens and the target {self.target.tokens_per_frame} per frame. "
+                "Give the target the stream's grid, or use `head: query`."
+            )
         with torch.autocast(device_type=tokens.device.type, enabled=False):
             frames = video[:, :, indices].to(device=tokens.device).transpose(1, 2).flatten(0, 1)
             reference = getattr(self.target, "reference", None)
@@ -118,10 +135,15 @@ class FutureSignal(nn.Module):
             # launcher converts the whole model, as DeepSpeed does. The loss is in float32 either way.
             precision = next(self.predictor.parameters()).dtype
             distance = self._distance(self.predictor(tokens.to(precision), token_mask).float(), target.float())
-            if image_is_pad is None:
+            padded_tokens = self.tokenwise and token_mask is not None
+            if image_is_pad is None and not padded_tokens:
                 return distance.mean()
-            real = ~image_is_pad[:, indices].to(device=tokens.device, dtype=torch.bool)
-            weight = real.repeat_interleave(self.target.tokens_per_frame, dim=1).to(distance.dtype)
+            weight = torch.ones_like(distance)
+            if image_is_pad is not None:
+                real = ~image_is_pad[:, indices].to(device=tokens.device, dtype=torch.bool)
+                weight = weight * real.repeat_interleave(self.target.tokens_per_frame, dim=1).to(distance.dtype)
+            if padded_tokens:  # a padded token of the stream predicts nothing
+                weight = weight * token_mask.to(device=tokens.device, dtype=distance.dtype).repeat(1, len(indices))
             return (distance * weight).sum() / weight.sum().clamp(min=1.0)
 
 

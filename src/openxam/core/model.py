@@ -37,7 +37,7 @@ from openxam.utils.logging_config import get_logger
 
 from .driver import attention_structure, run_layers
 from .plan import Plan, Segment, plan_infer, plan_train, sample_weights
-from .spec import ACTION_DATA, FLOW, HOLD, NOISY, ContextRead, ModelSpec, SpecError
+from .spec import ACTION_DATA, FLOW, HOLD, NOISY, ContextRead, ModelSpec, Problem, SpecError
 
 logger = get_logger(__name__)
 
@@ -129,6 +129,15 @@ class XAMModel(nn.Module):
         self.towers = nn.ModuleDict(dict(towers))
         # Future signals. Registered last, so a spec without them has the parameters it had before.
         self.signals = build_signals(spec, {name: tower.token_dim for name, tower in towers.items()})
+        outside = [
+            Problem("signal", f"losses: {loss.label}: layer {loss.layer} is outside {spec.streams[loss.stream].tower}, "
+                              f"which has {towers[spec.streams[loss.stream].tower].num_layers} layers")
+            for loss in spec.losses
+            if loss.is_signal and loss.layer is not None
+            and loss.layer >= towers[spec.streams[loss.stream].tower].num_layers
+        ]
+        if outside:
+            raise SpecError(outside)
         self._action_free_checked = False
         # A tower that reads the instruction itself, as a language model does, replaces the text encoder.
         readers = [name for name, tower in towers.items() if tower.takes_instruction]
@@ -269,6 +278,12 @@ class XAMModel(nn.Module):
         states: dict[str, TowerState] = {}
         tokens: dict[str, Tensor] = {}
         features: dict[str, Tensor] = {}
+        # Signals put on a layer in the middle read that layer's output; the others read the last.
+        tapped: dict[tuple[str, int], Optional[Tensor]] = {
+            (plan.towers[loss.stream], loss.layer): None
+            for loss in self.spec.losses
+            if loss.is_signal and loss.layer is not None and loss.stream in plan.streams
+        }
         for group in plan.groups:
             here = {}
             for name in group:
@@ -280,7 +295,9 @@ class XAMModel(nn.Module):
                     context = self._feature_context(name, read, features[source], mask)
                 here[name] = towers[name].embed(batches[name], context)
             segments, mask = attention_structure(plan, here, self.device)
-            out, _, found = run_layers(self._towers_of(group), here, mask, segments, capture=plan.captures(group))
+            out, _, found = run_layers(
+                self._towers_of(group), here, mask, segments, capture=plan.captures(group), taps=tapped
+            )
             states.update(here)
             tokens.update(out)
             features.update(found)
@@ -292,7 +309,8 @@ class XAMModel(nn.Module):
                 if loss.stream not in plan.streams:
                     continue
                 name = plan.towers[loss.stream]
-                read = self._stream_tokens(plan, name, loss.stream, tokens[name], states[name])
+                source = tokens[name] if loss.layer is None else tapped[(name, loss.layer)]
+                read = self._stream_tokens(plan, name, loss.stream, source, states[name])
                 real = states[name].valid
                 if real is not None:
                     real = self._stream_tokens(plan, name, loss.stream, real, states[name])

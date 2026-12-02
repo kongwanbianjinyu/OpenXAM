@@ -599,6 +599,116 @@ def test_a_signal_needs_no_future_tokens() -> None:
     assert any(grad is not None and bool(grad.abs().sum() > 0) for grad in grads)
 
 
+# ---- the layer a signal reads, and the token-wise head ----
+
+
+def _signal_alone(*signals: dict) -> dict:
+    """The action-only config with these signals and every other loss weighted 0, so that gradients are the signals'."""
+    raw = config("action_only_wan22", *signals)
+    for loss in raw["losses"]:
+        if loss["type"] == "flow":
+            loss["weight"] = 0.0
+    return raw
+
+
+def _layers_trained(net, sample) -> list:
+    """For each layer of the video tower, whether the loss of this model moves its parameters."""
+    net.train()
+    torch.manual_seed(0)
+    loss, _ = net.training_loss(sample)
+    net.zero_grad()
+    loss.backward()
+    return [
+        any(p.grad is not None and bool(p.grad.abs().sum() > 0) for p in block.parameters())
+        for block in net.video_dit.blocks
+    ]
+
+
+def test_a_signal_reads_the_layer_it_names() -> None:
+    sample = tiny.batch()
+    last = tiny.built(ModelSpec.from_dict(_signal_alone(PIXEL)))
+    first = tiny.built(ModelSpec.from_dict(_signal_alone({**PIXEL, "layer": 0})))
+    named = tiny.built(ModelSpec.from_dict(_signal_alone({**PIXEL, "layer": 1})))
+    assert _layers_trained(last, sample) == [True, True]
+    assert _layers_trained(first, sample) == [True, False]  # the loss never passes through the second layer
+    # Naming the last layer is the default: same weights, same loss.
+    named.load_state_dict(last.state_dict())
+    torch.manual_seed(0)
+    default, _ = last.training_loss(sample)
+    torch.manual_seed(0)
+    explicit, _ = named.training_loss(sample)
+    assert torch.equal(default, explicit)
+
+
+def test_layer_and_head_are_checked() -> None:
+    assert spec("fastwam_wan22", {**PIXEL, "layer": 17}).check() == []
+    assert spec("fastwam_wan22", {**PIXEL, "head": "tokenwise"}).check() == []
+    assert "signal" in codes(spec("fastwam_wan22", {**PIXEL, "layer": -1}))
+    assert "signal" in codes(spec("fastwam_wan22", {**PIXEL, "layer": 30}))  # Wan2.2 has layers 0 to 29
+    assert "signal" in codes(spec("fastwam_wan22", {**PIXEL, "layer": "last"}))
+    assert "signal" in codes(spec("fastwam_wan22", {**PIXEL, "head": "mlp"}))
+    try:
+        model({**PIXEL, "layer": 17})  # the small test tower has two layers
+    except SpecError as error:
+        assert "layer 17 is outside video" in str(error)
+    else:
+        raise AssertionError("a layer the built tower does not have must be refused")
+
+
+def test_the_tokenwise_head_predicts_at_every_token() -> None:
+    from openxam.signals.predictors import TokenPredictor
+
+    torch.manual_seed(0)
+    head = TokenPredictor(12, 7, num_frames=2, dim=16, depth=2, heads=2).eval()
+    tokens = torch.randn(2, 5, 12)
+    assert head(tokens).shape == (2, 10, 7)  # frame by frame, each with one prediction per token
+    assert TokenPredictor(12, 7, num_frames=1, depth=1, heads=2)(tokens).shape == (2, 5, 7)  # no projection
+    # A padded token is not read: changing it leaves the predictions at the real tokens as they were.
+    mask = torch.ones(2, 5, dtype=torch.bool)
+    mask[1, 4] = False
+    changed = tokens.clone()
+    changed[1, 4] = torch.randn(12)
+    real = mask.repeat(1, 2)
+    assert torch.allclose(head(tokens, mask)[real], head(changed, mask)[real], atol=1e-6)
+    assert not torch.allclose(head(tokens)[real], head(changed)[real], atol=1e-6)
+
+
+def test_the_tokenwise_head_in_a_model() -> None:
+    sample = tiny.batch()
+    probe = model(PIXEL, name="action_only_wan22")
+    probe.train()
+    count = _signal_inputs(probe, sample)[0].shape[1]  # tokens of the current frame
+    grid = round(count**0.5)
+    assert grid * grid == count
+    tokenwise = {**PIXEL, "grid": grid, "head": "tokenwise", "layer": 0}
+    net = tiny.built(ModelSpec.from_dict(_signal_alone(tokenwise)))
+    assert _layers_trained(net, sample) == [True, False]
+    assert all(p.grad is not None and bool(p.grad.abs().sum() > 0) for p in net.signals["pixel_obs"].predictor.out.parameters())
+    wrong = model({**PIXEL, "grid": grid + 1, "head": "tokenwise"}, name="action_only_wan22")
+    wrong.train()
+    try:
+        wrong.training_loss(sample)
+    except ValueError as error:
+        assert "head: tokenwise" in str(error)
+    else:
+        raise AssertionError("a target on another grid must be refused")
+
+
+def test_padded_tokens_are_left_out_of_a_tokenwise_loss() -> None:
+    from openxam.core.spec import LossSpec
+
+    torch.manual_seed(0)
+    signal = FutureSignal(LossSpec.parse({**PIXEL, "head": "tokenwise", "predictor": {"depth": 1, "heads": 2}}), 12).eval()
+    video = torch.rand(2, 3, 5, 8, 8) * 2 - 1
+    tokens = torch.randn(2, 4, 12)
+    mask = torch.ones(2, 4, dtype=torch.bool)
+    mask[0, 3] = False
+    changed = tokens.clone()
+    changed[0, 3] = torch.randn(12)
+    assert torch.allclose(signal(tokens, video, None, mask), signal(changed, video, None, mask), atol=1e-6)
+    assert not torch.allclose(signal(tokens, video), signal(changed, video), atol=1e-6)
+
+
 def test_the_three_wan_configs_differ_in_one_place_each() -> None:
     fastwam, alone, jam = config("fastwam_wan22"), config("action_only_wan22"), config("jam_wan22")
     assert all(alone[key] == fastwam[key] for key in ("towers", "streams", "reads"))

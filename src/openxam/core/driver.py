@@ -103,6 +103,7 @@ def run_layers(
     keep_kv: bool = False,
     capture: Optional[Mapping[str, int]] = None,
     stop_after_capture: bool = False,
+    taps: Optional[dict[tuple[str, int], Optional[Tensor]]] = None,
 ) -> tuple[dict[str, Tensor], list[tuple[Tensor, Tensor]], dict[str, Tensor]]:
     """Advance the towers through every layer, sharing one attention per layer.
 
@@ -112,6 +113,8 @@ def run_layers(
     With ``keep_kv`` the keys and values of every layer come back for later reuse.
     ``capture`` names a layer per tower whose output comes back as that tower's features,
     and with ``stop_after_capture`` the layers after the last of them are skipped.
+    ``taps`` is filled in place: for every key ``(tower, layer)`` it holds, the tokens of that
+    tower as that layer leaves them. A loss reads them when it is put on a layer in the middle.
 
     A tower attending only to itself runs its blocks whole. Its rotary embedding is then
     computed in the model's precision rather than in float32, as the EasyWAM classes do.
@@ -190,4 +193,8 @@ def run_layers(
                 if capture.get(name) == layer
             }
         )
+        if taps:
+            for name, x in zip(names, tokens):
+                if (name, layer) in taps:
+                    taps[(name, layer)] = x
     return dict(zip(names, tokens)), kept, features

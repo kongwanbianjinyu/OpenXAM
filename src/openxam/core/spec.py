@@ -39,6 +39,11 @@ CURRENT_FRAME_TARGET = "first_frame"
 SIGNAL_TARGETS = (FUTURE_FRAMES_TARGET, CURRENT_FRAME_TARGET)
 # The frozen model each signal type needs, by the option that names it.
 SIGNAL_MODELS = {FEATURE: "encoder", DEPTH: "estimator", OPTICAL_FLOW: "estimator"}
+# How a signal turns the tokens it reads into predictions: learned queries that attend to them, or
+# one prediction per token.
+QUERY_HEAD = "query"
+TOKEN_HEAD = "tokenwise"
+SIGNAL_HEADS = (QUERY_HEAD, TOKEN_HEAD)
 ACTION_DATA = "action"
 
 CLEAN = "clean"
@@ -337,6 +342,17 @@ class LossSpec:
     def label(self) -> str:
         """The name this loss is logged and saved under."""
         return str(self.options.get("name", f"{self.type}_{self.stream}"))
+
+    @property
+    def layer(self) -> Optional[int]:
+        """The layer of the tower whose output a signal reads, counted from 0. None is the last layer."""
+        layer = self.options.get("layer")
+        return None if layer is None else int(layer)
+
+    @property
+    def head(self) -> str:
+        """How a signal turns tokens into predictions: one of ``SIGNAL_HEADS``."""
+        return str(self.options.get("head", QUERY_HEAD))
 
     @property
     def frames(self) -> tuple:
@@ -651,6 +667,16 @@ class ModelSpec:
             if target not in SIGNAL_TARGETS:
                 problems.append(Problem("signal", f"{where}: unknown target {target!r}; available: {list(SIGNAL_TARGETS)}"))
                 continue
+            layer = loss.options.get("layer")
+            if layer is not None:
+                tower = self.towers.get(self.streams[loss.stream].tower) if loss.stream in self.streams else None
+                shape = None if tower is None else tower.shape
+                if isinstance(layer, bool) or not isinstance(layer, int) or layer < 0:
+                    problems.append(Problem("signal", f"{where}: `layer` is a layer of the tower counted from 0; got {layer!r}"))
+                elif shape is not None and layer >= shape.layers:
+                    problems.append(Problem("signal", f"{where}: layer {layer} is outside {tower.name}, which has {shape.layers} layers"))
+            if loss.head not in SIGNAL_HEADS:
+                problems.append(Problem("signal", f"{where}: unknown head {loss.head!r}; available: {list(SIGNAL_HEADS)}"))
             needs = SIGNAL_MODELS.get(loss.type)
             if needs is not None and needs not in loss.options:
                 kind = loss.type.replace("_", " ")

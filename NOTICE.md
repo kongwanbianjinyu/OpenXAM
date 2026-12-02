@@ -14,7 +14,7 @@ EasyWAM's source files carry no per-file license headers. The table below was pu
 | [Wan2.2](https://github.com/Wan-Video/Wan2.2) | Apache-2.0 | Model definitions in `src/openxam/model/backbone/wan22/` |
 | [Cosmos-Predict2.5](https://github.com/nvidia-cosmos/cosmos-predict2.5) | Apache-2.0 | Model definitions in `src/openxam/model/backbone/cosmos25/` |
 | [FLUX.2](https://github.com/black-forest-labs/flux2) | Apache-2.0 | Model definitions in `src/openxam/model/backbone/flux2/` |
-| [JAM](https://github.com/y0urOy/JAM) | MIT | The train-time augmentation in `src/openxam/data/lerobot/transforms/image.py` follows its `VideoAugmentation` |
+| [JAM](https://github.com/y0urOy/JAM) | MIT | The train-time augmentation in `src/openxam/data/lerobot/transforms/image.py` follows its `VideoAugmentation`; the token-wise head in `src/openxam/signals/predictors.py` follows its `SharedForesightProjector` |
 | [LeRobot](https://github.com/huggingface/lerobot) | Apache-2.0 | Dataset code in `src/openxam/data/lerobot/lerobot/` |
 | [robosuite](https://github.com/ARISE-Initiative/robosuite) | MIT | One helper function in `experiments/libero/libero_utils.py` |
 
