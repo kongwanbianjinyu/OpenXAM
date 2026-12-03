@@ -57,7 +57,9 @@ The first two tasks set `eval_every: 0`, because evaluation during training gene
 | `weight` | Multiplier in the total loss | 1.0 |
 | `metric` | `mse`, `cosine` or `smooth_l1` | `mse` |
 | `normalize_target` | Standardize each target token over its channels | `false` |
-| `predictor` | `{dim, depth, heads, dropout}` of the query predictor | `{512, 2, 8, 0.0}` |
+| `layer` | The layer of the tower whose output the head reads, counted from 0 | the last layer |
+| `head` | `query`: learned queries, one per target token, read the stream's tokens. `tokenwise`: every token of the stream predicts the target token at its place, as in JAM; the target then needs the stream's token grid | `query` |
+| `predictor` | `{dim, depth, heads, dropout}` of the head; `tokenwise` also takes `ffn_dim` | `{512, 2, 8, 0.0}` for `query` |
 | `grid` | Target tokens per frame are `grid × grid` | 4 (`feature`), 8 (others) |
 | `encoder` | `feature`: path or Hugging Face id of the encoder, such as DINOv2 or SigLIP | required |
 | `estimator` | `depth`: path or Hugging Face id of a depth model, such as Depth Anything V2. `optical_flow`: path of a torchvision RAFT checkpoint | required |

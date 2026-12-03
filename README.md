@@ -1,178 +1,149 @@
 # OpenXAM
 
-**An open platform for X-Action Models: compare VLAs and WAMs by changing one thing at a time.**
+**An open platform for X-Action Models.** X is the representation of the future world that a policy predicts along with the action: nothing at all (a VLA), future video (a WAM), features, geometry or motion. OpenXAM makes X, and how it is produced and used, a setting in a config file, so that two models can differ in one choice only.
 
-[中文](README_zh.md)
+![The design space: a backbone, an optional world stream with its loss, and an action expert](docs/figures/design_space.png)
 
-Vision-language-action models (VLAs) and world-action models (WAMs) differ mainly in what information reaches the action generator: a VLM's knowledge, a video model's sense of dynamics, a written plan, optical flow, touch. OpenXAM treats that X as a setting. A model is a config file, and the things that published systems change all at once are separate fields of it: the backbone, what the model predicts about the future, whether that prediction is used at test time, and how much of the data has actions. The goal is one codebase where a lab can fine-tune, run and evaluate these models on a modest GPU budget, starting from public pretrained weights, and report the results as one table that others can add a row to.
+## Why
 
-![One model and its five choices: backbone, action readout, what the future is, future as a loss, future at inference](docs/figures/architecture.png)
+Three things about robot policies with a pretrained backbone are still unclear, because published systems change the backbone, the action head, the auxiliary loss and the data all at once:
 
-> **Status: early.** The code started from [EasyWAM](https://github.com/OpenMOSS/EasyWAM) at commit `d7c7c5a`. The models listed under [What is here today](#what-is-here-today) are EasyWAM's and have not been rerun here yet. The multi-tower core that makes X configurable is in `src/openxam/core`: configs compile, and all five EasyWAM structures (MoT, MoT-Joint, MoT-IDM, Unified and Hidden) match the EasyWAM classes exactly on small random models, including checkpoints and the trainer. Use `task=libero_xam_<structure>_wan22` to run one, with `fastwam`, `mot_joint`, `mot_idm`, `unified` or `hidden`. MoT also matches its EasyWAM class with EasyWAM's released LIBERO weights on a GPU and runs in the LIBERO evaluator; the other four have not been tried with real weights yet. Future signals run in CPU tests and have trained for a few steps on real weights on a GPU; action-free video runs in CPU tests only. The vision-language tower (Qwen3-VL-2B) matches the released model on a GPU; its configs train on real weights, and a short checkpoint of one went through the LIBERO evaluator. Neither the signals nor the vision-language models have a full training run yet. Benchmark experiments are starting; [Status](#status) shows who runs what.
+- **Which structural choices matter.** A gain cannot be attributed to one of several changes made together.
+- **A vision-language model or a video-generation model as the backbone.** VLA papers and WAM papers each report their own baselines; there is no comparison at equal data, budget and action head.
+- **What to predict about the future, and whether to use it at test time.** Pixels, features, geometry and motion have each been reported as the best, and reports disagree on whether the future is needed at inference or only as a training loss.
 
-## Five choices
+OpenXAM puts these choices into one design space, builds every model from the same parts in one codebase, and changes one choice at a time with the same data, budget and evaluation. Before the platform is used to answer the questions, published methods are reproduced in it.
 
-[StarVLA](https://github.com/starVLA/starVLA) makes two choices interchangeable: the backbone, and how the actions are read out of it. In its code as of November 2026, every framework is trained on the action chunk, optionally with a vision-language loss on image-text data, and none predicts a future quantity. OpenXAM keeps these two choices and adds three about the future.
+## The design space
 
-| | Choice | Options | Field of the config |
+| | Choice | Options | Where it is in a spec |
 | :---: | --- | --- | --- |
-| A | Backbone | Video model (Wan2.2) or vision-language model (Qwen3-VL-2B) | `towers` |
-| B | Action readout | Layer by layer, or the features of one layer | `reads`, or `context` of the action tower |
-| 1 | What the future is | Video latents, features of a frozen encoder, pixels. More are planned | `type` of a loss, or a `future` stream |
-| 2 | Future as a loss | A head regresses it, or the backbone denoises it | `losses` |
-| 3 | Future at inference | Left out, denoised with the action, or denoised first | `infer` |
+| A | Backbone | A vision-language model (Qwen3-VL-2B) or a video model (Wan2.2-TI2V-5B); trained or frozen | `towers` |
+| B | Action reads the backbone | Shared attention at every layer; cross-attention to one layer; cross-attention to every layer 📋 | `reads`, or `context` of the action tower |
+| 1 | World representation | None, pixels, 2D semantics, 3D geometry, dynamics | `type` of a loss, or the data of a stream |
+| 2 | World tokens | No tokens (a head on the current-frame tokens); query tokens 📋; noisy tokens | `streams`, `train` |
+| 3 | Held by | The backbone; an expert of its own 📋 | `tower` of the stream |
+| 4 | At inference | Dropped; read after one pass 📋; read and iterated | `infer` |
 
-One more setting belongs to the data instead of the model: the share of demonstrations that keep their actions (`action_label_fraction`). The others train as action-free video.
+📋 marks an option that is not built yet. Whether the world stream is regressed or denoised follows from choice 2 (noisy tokens are denoised), and whether the action reads it follows from choice 4 (it reads what is kept).
 
-A future signal reaches the backbone only through the tokens of one stream, and the action readout reaches it the same way. This is why A and B can change without touching 1 to 3, and the other way round. Two checks run on the config before any GPU time:
+Published methods are settings of these choices:
 
-- **A prediction must not read its own target.** A signal is refused if its stream can reach, through the read table, a stream that holds the future frames.
-- **Action-free samples need a future that does not read the action.** A structure is refused for such samples if a loss that still trains on them can see the action stream.
+| Method | A | B | World stream (1 to 4) | Spec in `configs/xam/` | State |
+| --- | --- | --- | --- | --- | --- |
+| [π0](https://arxiv.org/abs/2410.24164)-style VLA ([figure](docs/figures/method_pi.svg)) | VLM | Shared attention | None | `vla_qwen3vl` (frozen), `action_only_qwen3vl` | Trained and evaluated |
+| [GR00T](https://arxiv.org/abs/2503.14734)-style VLA ([figure](docs/figures/method_groot.svg)) | VLM | Cross-attention, one layer | None | `vla_layer_qwen3vl` | Trained and evaluated |
+| Action-only on a video model | Video | Shared attention | None | `action_only_wan22` | Trained and evaluated |
+| [JAM](https://arxiv.org/abs/2610.37219)-style regression ([figure](docs/figures/method_jam.svg)) | Either | Shared attention | Features, depth or flow; a head; dropped | `jam_*`, `signal_depth_*`, `signal_flow_*` | Trained and evaluated with our recipe; JAM's own recipe is in progress |
+| [Fast-WAM](https://arxiv.org/abs/2603.16666) ([figure](docs/figures/method_fastwam.svg)) | Video | Shared attention | Pixels; noisy tokens in the backbone; dropped | `fastwam_wan22` | **Reproduced**, see below |
+| Joint WAM, as in [EasyWAM](https://github.com/OpenMOSS/EasyWAM) ([figure](docs/figures/method_wam.svg)) | Video | Shared attention | Pixels; noisy tokens; read and iterated | `mot_joint_wan22`, `mot_idm_wan22` | Matches the EasyWAM classes on small models; not trained |
+| [Simple-WAM](https://arxiv.org/abs/2609.34981), [iWAM](https://arxiv.org/abs/2611.33141) ([figure](docs/figures/method_simplewam.svg)) | Video | Shared attention | Pixels; noisy tokens; read after one pass | | 📋 |
+| [FoMoVLA](https://arxiv.org/abs/2607.14739), [WM-Query](https://arxiv.org/abs/2610.19825) ([figure](docs/figures/method_query.svg)) | VLM | Any | Query tokens in the backbone; read after one pass | | 📋 |
+| [WM-MoT](https://arxiv.org/abs/2610.19825) ([figure](docs/figures/method_mot.svg)) | VLM | Any | Tokens held by an expert of their own | | 📋 |
+| [StarVLA](https://arxiv.org/abs/2604.05014)-π | VLM | Cross-attention, every layer | None | | 📋 |
 
-## Where the future sits
+The world representations, on one LIBERO clip:
 
-With backbone and action readout fixed, the future can take five roles. Dashed parts exist in training only.
+![One LIBERO clip shown six ways: current frame, future frame, DINOv2 features, depth, optical flow, point tracks](docs/figures/representations.jpg)
 
-![Five roles of the future: none, regressed, generated then dropped, generated with the action, generated first](docs/figures/future_roles.png)
+Features (DINOv2), depth (Depth Anything V2) and optical flow (RAFT) are targets in `src/openxam/signals/targets.py`. Point tracks are not a target yet; the panel is made by chaining RAFT flow.
 
-| Role | Config in `configs/xam/` | State |
+## A model is one spec
+
+| Part | Name in the spec | Meaning |
 | --- | --- | --- |
-| (a) No future | `vla_qwen3vl`, `vla_layer_qwen3vl` and `action_only_qwen3vl` on the vision-language backbone; `action_only_wan22` on the video backbone | All train on real weights on a GPU. No full run yet |
-| (b) Regress it | `jam_qwen3vl` and `jam_wan22`; `fastwam_future_wan22` adds (b) to (c) | The first two train on real weights on a GPU. No full run yet |
-| (c) Generate it, then drop it | `fastwam_wan22` | Matches EasyWAM, also with released weights on a GPU |
-| (d) Generate it with the action | `mot_joint_wan22` | Matches EasyWAM on small random models |
-| (e) Generate it first | `mot_idm_wan22` | Matches EasyWAM on small random models |
+| Tower | `towers` | A set of parameters with its pretrained weights |
+| Stream | `streams` | One kind of token, walking through one tower |
+| Reads | `reads` | Which streams each stream can attend to |
+| Noise plan | `train`, `infer` | What each stream is in training and at inference: clean, noisy or absent |
+| Loss | `losses` | Which tokens are supervised, and with what target |
 
-What the future is and where it sits are meant to be independent. They are not yet:
-
-| What the future is | (b) Regress | (c) Generate, then drop | (d), (e) Use at inference |
-| --- | :---: | :---: | :---: |
-| Video latents of the Wan backbone | not needed | ✅ | ✅ |
-| Features of a frozen encoder, such as DINOv2 or SigLIP | ✅ | 📋 | 📋 |
-| Pixels | ✅ | 📋 | 📋 |
-| Depth, optical flow, point tracks, latent actions, text | 📋 | 📋 | 📋 |
-
-The planned cells in the last two columns need a future of any kind to be a stream of its own that is denoised, so that the action can read it. Today only the video latents of the Wan tower are such a stream.
-
-## A model is a config
-
-| Term | Name in the config | Meaning |
-| --- | --- | --- |
-| Tower | `towers` | A group of parameters with its pretrained weights, such as VLM, video and action |
-| Stream | `streams` | One kind of token, such as the current frame, future video, actions or robot state |
-| Read table | `reads` | Which streams each stream may read, and whether training signal flows back through that read |
-| Noise plan | `train`, `infer` | Whether each stream is clean, noisy or absent, in training and in each inference program |
-| Losses | `losses` | What is supervised: actions, future video, future features and so on |
-
-This is `configs/xam/fastwam_future_wan22.yaml`: FastWAM with one future signal. The comments mark the five choices.
+This is `configs/xam/jam_wan22.yaml`: action-only on Wan2.2, plus a head that regresses DINOv2 features of a future frame from the current-frame tokens. The comments carry the marks of the table above.
 
 ```yaml
-towers:                                           # A  backbone
+towers:                                                   # A  backbone: a video model, trained
   video:  {kind: wan22, train: full, context: [text], noise_first_frame: true}
   action: {kind: action_dit, hidden_dim: 1024, init: from_video, train: full, context: [text]}
 
 streams:
   text:   {encoder: umt5}
   obs:    {tower: video,  data: first_frame}
-  future: {tower: video,  data: future_frames}    # 1  the future as video latents
+  future: {tower: video,  data: future_frames}
   action: {tower: action, data: action}
   state:  {tower: action, data: proprio}
 
-reads:                                            # B  action readout: who reads whom, layer by layer
+reads:                                                    # B  shared attention at every layer
   obs:    [obs]
   future: [obs, future]
-  action: [obs, action, state]                    #    this action never reads the future
+  action: [obs, action, state]
   state:  [obs, action, state]
 
-train:
-  - {name: joint, noisy: [future, action]}
+train:                                                    # 2  the world stream has no tokens
+  - {name: act, noisy: [action], absent: [future]}
 
-infer:                                            # 3  future at inference
-  act:                                            #    left out
+infer:                                                    # 4  dropped at inference
+  act:
     - {denoise: [action], absent: [future], steps: 10}
-  act_and_imagine:                                #    also generated, to look at
-    - {denoise: [future, action], steps: 10}
 
-losses:                                           # 2  future as a loss
+losses:
   - {stream: action, type: flow, weight: 1.0}
-  - {stream: future, type: flow, weight: 1.0}     #    the backbone denoises it
-  - stream: obs                                   #    a head regresses it from the current frame
-    type: feature                                 # 1  the future as features of a frozen encoder
-    name: future_dino
+  - stream: obs                                           # 2  a head on the current-frame tokens
+    type: feature                                         # 1  2D semantics
     target: future_frames
-    frames: [-1]                                  #    the last frame of the clip
+    frames: [-1]                                          #    the last frame of the clip
     encoder: ./checkpoints/dinov2-small
-    grid: 4
-    metric: cosine
     weight: 0.5
-    training_only: true
+    training_only: true                                   #    the head is dropped after training
 ```
 
-Let the action read the future (`action: [obs, future, action, state]`, the same for `state`) and keep only `act_and_imagine`, and this becomes role (d), `mot_joint_wan22`. Known models are entries of the same kind:
+Change one thing and it is another model:
 
-| Model | Towers | Read table | At inference | Extra loss |
-| --- | --- | --- | --- | --- |
-| π0-style VLA | VLM, action | Action reads VLM | Denoise action only | None |
-| JAM | Backbone, action | Action reads backbone | Denoise action only | Future features, head dropped after training |
-| FastWAM | Video, action | Action reads the current frame only | Denoise action only | Future video |
-| OpenWAM-α | Video, action | Action and future video read each other | Denoise both in step | Future video |
-| AW-0 | Code, video, action | Video reads code; action reads code and video | Denoise all three | Future video, code |
-| Forward dynamics | Video, action | Future video reads action | Action is clean, denoise video | Future video |
+| Change | Resulting model | Spec |
+| --- | --- | --- |
+| Delete the last loss | Action-only, the baseline | `action_only_wan22` |
+| `type: feature` to `depth` or `optical_flow` | Depth or optical flow as the target | `signal_depth_wan22`, `signal_flow_wan22` |
+| Video tower to VLM tower | The same loss on a vision-language model | `jam_qwen3vl` |
+| Make `future` noisy in training, with a loss on it | Fast-WAM | `fastwam_wan22` |
+| Also let the action read `future`, and denoise both at inference | Joint WAM | `mot_joint_wan22` |
+| Freeze the VLM; the action cross-attends to one layer | GR00T-style VLA | `vla_layer_qwen3vl` |
 
-The [design note](docs/design/multi_tower_core.md) has a complete config for each of these, and the [signal guide](docs/instructions/config/signals.md) lists the options of a future signal.
+A spec is checked when it is loaded, before any GPU time: a prediction must not be able to read its own target, a loss needs a stream that is noised in training, and towers that share attention must agree in layers and heads. The [design note](docs/design/multi_tower_core.md) describes the core, and the [signal guide](docs/instructions/config/signals.md) lists the options of a world loss.
 
-## What is here today
+## Reproduction
 
-Everything in this list comes from EasyWAM and has not been rerun in this repository. EasyWAM's own numbers are in [docs/results/result.md](docs/results/result.md).
+A platform that matches published numbers is one whose comparisons can be trusted, so reproducing representative methods comes before new experiments.
 
-- **Architectures:** Unified, MoT, MoT-Joint, MoT-IDM and Hidden, each with full fine-tuning and LoRA.
-- **Backbones:** Wan2.2-TI2V-5B, Cosmos-Predict2.5-2B and FLUX.2 Klein-4B.
-- **Benchmarks:** LIBERO, LIBERO-Plus, LIBERO-Pro, RoboTwin, RoboDojo, RoboCasa365 and VLABench.
+| Model | Trained by | Evaluated by | LIBERO | LIBERO-Plus |
+| --- | --- | --- | :---: | :---: |
+| Fast-WAM on Wan2.2 (EasyWAM's MoT) | EasyWAM | EasyWAM | 96.7 | 71.7 |
+| The same released weights | EasyWAM | OpenXAM | 96.9 | 72.4 |
+| `fastwam_wan22` | OpenXAM, seed 0 | OpenXAM | 96.9 | 71.1 |
 
-Added on the multi-tower core, on Wan2.2:
+LIBERO is 4 suites × 10 tasks × 50 episodes. Our LIBERO-Plus numbers are on the 1,506-task subset that ImageWAM and JAM report, one episode per task; EasyWAM's is on all 10,030 tasks. One training seed.
 
-- **The five structures as configs**, `configs/xam/*_wan22.yaml`.
-- **Future signals:** features of a frozen vision encoder or pixels of later frames, predicted by learned queries from any stream that cannot see them.
-- **Action-free video:** demonstrations without actions train the video loss and the signals.
-- **A vision-language backbone:** Qwen3-VL-2B as a tower, read by the action tower through shared attention or one layer, `configs/xam/*_qwen3vl.yaml`.
+Next targets: JAM on Wan2.2 and on Qwen3.5, and the π and GR00T readouts of StarVLA. What each still needs is in the task list below.
 
-## Status
+## Where help is wanted
 
-Owners keep their rows current. The [experiment plan](docs/experiments.md) explains how runs are named, stored and reported.
+Open an issue before you start on one of these, so that the spec can be agreed first. ✅ done · 🛠 in progress · 📋 open
 
-✅ done · 🏃 running · 🛠 in development · 📋 planned · ⏸ later round
-
-### Development
-
-| Item | Status | Owner | Notes |
-| --- | :---: | --- | --- |
-| Configs for towers, read table, noise plan and losses, checked before any GPU time | ✅ | Shiftmichael | |
-| Multi-tower core running the five EasyWAM structures on Wan2.2 | ✅ | Shiftmichael | Matches the EasyWAM classes on small models. MoT also matches bit for bit with EasyWAM's released LIBERO weights on a GPU (`tests/gpu/`); see [the design note](docs/design/multi_tower_core.md) |
-| New-core tasks for RoboTwin, RoboDojo, RoboCasa365 and VLABench | 🛠 | jackwiencek | These benchmarks use the `*_easywam_*` tasks for now |
-| Cosmos-Predict2.5 and LoRA on the new core | 📋 | | Untested; FLUX.2 stays on the EasyWAM classes |
-| VLM tower and a VLA path | ✅ | kongwanbianjinyu | Qwen3-VL-2B as a tower. Its layers match the released model exactly on a GPU (`tests/gpu/check_qwen3vl.py`). Four configs train on real weights, and a short checkpoint of one went through the LIBERO evaluator; no full run yet. See [the guide](docs/instructions/backbone/qwen3_vl.md) |
-| Given-action video prediction | 📋 | | |
-| More sources: subgoal images, text or code plans | 📋 | | Future features are a signal, below |
-| Diagnostics: action following, cutting a read at test time | 📋 | | |
-| Future signals: features or pixels of later frames, predicted from any stream that cannot see them | ✅ | kongwanbianjinyu | Runs on small models in `tests/test_signals.py`; not run with real weights yet. See [the guide](docs/instructions/config/signals.md) |
-| Action-free video: demonstrations without actions train the video loss and the signals | ✅ | kongwanbianjinyu | Same; the dataset options have not run on real data |
-| A future of any kind as a stream of its own, so that the action can read it at inference | 📋 | | Today only the video latents of the Wan tower are; features and pixels are losses only |
-| More targets: depth, optical flow, point tracks, latent actions, text | 📋 | | One class each, see [the guide](docs/instructions/config/signals.md#add-a-target) |
-
-### Experiments
-
-Round 1 uses Wan2.2-TI2V-5B with full fine-tuning. A running cell links to its issue; a done cell shows the score.
-
-| Benchmark | Owner | MoT | MoT-Joint | MoT-IDM | Unified | Hidden |
-| --- | --- | :---: | :---: | :---: | :---: | :---: |
-| LIBERO, released weights | | 📋 | 📋 | 📋 | 📋 | 📋 |
-| LIBERO, trained here | | 📋 | ⏸ | ⏸ | ⏸ | ⏸ |
-| LIBERO-Plus, released weights | | 📋 | ⏸ | ⏸ | ⏸ | ⏸ |
-| LIBERO-Pro, released weights | | 📋 | ⏸ | ⏸ | ⏸ | ⏸ |
-| RoboTwin 2.0 | | 📋 | ⏸ | ⏸ | ⏸ | ⏸ |
-| RoboDojo | | 📋 | ⏸ | ⏸ | ⏸ | ⏸ |
-| RoboCasa365 | | 📋 | ⏸ | ⏸ | ⏸ | ⏸ |
-| VLABench | | 📋 | ⏸ | ⏸ | ⏸ | ⏸ |
+| Task | It unlocks | Start in | State | Owner |
+| --- | --- | --- | :---: | --- |
+| Multi-tower core: spec, plan, layer loop, checked before any GPU time | Everything | `src/openxam/core/` | ✅ | Shiftmichael |
+| A vision-language tower (Qwen3-VL-2B) and the VLA specs | Choice A on a VLM | `src/openxam/towers/vlm.py` | ✅ | kongwanbianjinyu |
+| World losses: features, pixels, depth, optical flow, regressed by a head | Choices 1 and 2 | `src/openxam/signals/` | ✅ | kongwanbianjinyu |
+| A world loss on any layer, and a token-wise head | JAM's recipe | `signals/signal.py`, options `layer` and `head` | ✅ in code, not in a spec yet | kongwanbianjinyu |
+| JAM's recipe: VAE latents as a regression target, robot state as a context token | Reproducing JAM on Wan2.2 | `signals/targets.py`, `towers/wan.py` | 🛠 | kongwanbianjinyu |
+| Query tokens as a state of a stream | FoMoVLA, WM-Query; “read after one pass” on a VLM | `core/spec.py`, `towers/vlm.py` | 📋 | |
+| An inference plan that holds a stream at pure noise for one pass | Simple-WAM, iWAM | `core/plan.py` | 📋 | |
+| A third tower | An expert that holds the world stream; a VLM and a video model in one policy | `core/build.py`, which assembles a backbone and an action tower only | 📋 | |
+| Cross-attention to several layers | StarVLA-π | `context` in `core/spec.py` | 📋 | |
+| StarVLA's GR00T head: 16-layer DiT with alternating cross- and self-attention, learned tokens, Beta timestep sampling | Reproducing StarVLA-GR00T | `towers/action.py`, `towers/dit.py` | 📋 | |
+| More backbones: Qwen3-VL-4B, Qwen3.5, Cosmos-Predict2.5 on the new core | Reproducing JAM on Qwen3.5; more of choice A | `src/openxam/towers/` | 📋 | |
+| A trace target: point tracks or the robot's 3D trace | More of choice 1 | `signals/targets.py`, one class | 📋 | |
+| A stream of discrete tokens, generated autoregressively | Language plans and code as the world stream | Design note first | 📋 | |
+| RoboTwin 2.0 on the new core | A second benchmark | `configs/task/robotwin_xam_*` | 🛠 | kongwanbianjinyu |
+| New-core tasks for RoboDojo, RoboCasa365 and VLABench | More benchmarks | `configs/task/` | 🛠 | jackwiencek |
 
 ## Quick start
 
@@ -184,67 +155,76 @@ pip install torch==2.7.1 torchvision==0.22.1 --extra-index-url https://download.
 pip install -e .
 ```
 
-Prepare a [backbone](docs/instructions/backbone/README.md) and [training data](docs/instructions/data/README.md), then:
+Prepare a [backbone](docs/instructions/backbone/README.md) and the [training data](docs/instructions/data/README.md). Then train and evaluate one model on LIBERO; a task combines a spec, a dataset and training settings:
 
 ```bash
-python scripts/precompute_text_embeds.py task=libero_easywam_mot_wan22
-NPROC_PER_NODE=8 bash scripts/train_zero1.sh task=libero_easywam_mot_wan22
-python experiments/libero/run_libero_manager.py task=libero_easywam_mot_wan22 ckpt=<path/to/checkpoint.pt>
+# Wan2.2 models read the instruction through a cached text encoder; the Qwen3-VL models do not need this step
+python scripts/precompute_text_embeds.py task=libero_xam_action_only_wan22
+
+# 4 GPUs x 16 samples x 2 accumulated steps = 128 samples per optimizer step
+NPROC_PER_NODE=4 bash scripts/train_zero1.sh task=libero_xam_action_only_wan22 seed=0 batch_size=16 gradient_accumulation_steps=2
+
+python experiments/libero/run_libero_manager.py task=libero_xam_action_only_wan22 \
+    ckpt=<path/to/checkpoint.pt> EVALUATION.dataset_stats_path=<path/to/dataset_stats.json>
 ```
 
-Task and class names keep the `easywam` prefix until the new core replaces them. The same model on the new core, then with a future signal, then with the actions of 20% of the demonstrations:
-
-```bash
-python scripts/train.py task=libero_xam_fastwam_wan22
-python scripts/train.py task=libero_xam_fastwam_future_wan22
-python scripts/train.py task=libero_xam_fastwam_future_wan22 data.train.action_label_fraction=0.2
-```
-
-The last two have run only in the CPU tests so far.
+Tasks follow the specs: `libero_xam_<spec>`, for example `libero_xam_fastwam_wan22`, `libero_xam_jam_qwen3vl` or `libero_xam_signal_depth_wan22`. The recipe behind the numbers above is 20,000 steps at 128 samples per step, learning rate 1e-4 (the VLM tower at 1e-5), cosine schedule, bf16, colour jitter on the frames, an action chunk of 32 steps and 10 denoising steps. The Qwen3-VL models fit two 40 GB GPUs with `model.backbone.use_gradient_checkpointing=true`. Other benchmarks are in the [benchmark guides](docs/instructions/benchmark/README.md).
 
 Tests that need neither a GPU nor a simulator:
 
 ```bash
-python tests/test_package_imports.py
-python tests/test_core_spec.py
-python tests/test_core_plan.py
-python tests/test_parity_mot.py         # needs PyTorch
-python tests/test_parity_structures.py  # needs PyTorch
-python tests/test_trainer_smoke.py      # needs PyTorch and Accelerate
-python tests/test_hydra_configs.py      # needs Hydra
-python tests/test_signals.py            # needs PyTorch
+python -m pytest tests/test_core_spec.py tests/test_core_plan.py tests/test_hydra_configs.py      # the specs
+python -m pytest tests/test_parity_mot.py tests/test_parity_structures.py                        # same numbers as the EasyWAM classes
+python -m pytest tests/test_signals.py tests/test_vlm_tower.py tests/test_video_augmentation.py  # world losses, the VLM tower, augmentation
+python -m pytest tests/test_trainer_smoke.py tests/test_package_imports.py
 ```
+
+## How to extend it
+
+| To add | Write | No change to |
+| --- | --- | --- |
+| A method | A spec in `configs/xam/` and a task in `configs/task/` | Python |
+| A world representation | One target class in `src/openxam/signals/targets.py`, registered with `register_target` | The core and the towers |
+| A backbone | One file under `src/openxam/towers/` that implements the tower interface (`towers/base.py`) | The core and the losses |
+| A benchmark | A data config (LeRobot v3.0) and an evaluator under `experiments/<name>/` | The models |
+
+## Working agreements
+
+- **One change at a time.** A comparison changes one choice and holds the recipe fixed; a result names its spec, commit, seed and simulator version.
+- **Seeds.** Two training seeds of the same model differ by several points on LIBERO-Plus. Report at least two before claiming a difference between methods.
+- **This repository is public.** Keep unpublished ideas and results in a private repository that installs OpenXAM, and open a pull request once they can be shared. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [experiment plan](docs/experiments.md).
 
 ## Documentation
 
-| Section | English | 中文 |
-| --- | --- | --- |
-| Backbones | [Index](docs/instructions/backbone/README.md) | [索引](docs/instructions/backbone/README_zh.md) |
-| Training data | [Index](docs/instructions/data/README.md) | [索引](docs/instructions/data/README_zh.md) |
-| Benchmarks | [Index](docs/instructions/benchmark/README.md) | [索引](docs/instructions/benchmark/README_zh.md) |
-| Configuration | [Index](docs/instructions/config/README.md) | [索引](docs/instructions/config/README_zh.md) |
-| Future signals and action-free video | [Guide](docs/instructions/config/signals.md) | [说明](docs/instructions/config/signals_zh.md) |
-| Design of the multi-tower core | [Note](docs/design/multi_tower_core.md) | [草案](docs/design/multi_tower_core_zh.md) |
-| Experiment plan | [Plan](docs/experiments.md) | [计划](docs/experiments_zh.md) |
+| Section | |
+| --- | --- |
+| Backbones | [Index](docs/instructions/backbone/README.md) |
+| Training data | [Index](docs/instructions/data/README.md) |
+| Benchmarks | [Index](docs/instructions/benchmark/README.md) |
+| Configuration | [Index](docs/instructions/config/README.md) |
+| World losses | [Guide](docs/instructions/config/signals.md) |
+| Design of the multi-tower core | [Note](docs/design/multi_tower_core.md) |
+| Experiment plan | [Plan](docs/experiments.md) |
 
-The two figures above are drawn by `docs/figures/make_figures.py`. They state what runs today, so redraw them when that changes.
+The model figures are exported by `docs/figures/export_figures.js` from `docs/figures/model_figure.js`; redraw them when the choices or the methods change.
 
 ## Repository layout
 
 ```text
 OpenXAM/
-├── configs/        # Data, model, task and training configs
-├── docs/           # Guides, design note and figures, plus EasyWAM's results and blog
-├── experiments/    # Benchmark evaluators
-├── scripts/        # Training and preprocessing entry points
-├── src/openxam/    # Core, towers, signals, models, data pipeline, runtime and trainer
-└── tests/          # Tests that run on CPU
+├── configs/xam/          # Model specs, one YAML file per model
+├── configs/task/         # A spec, a dataset and training settings combined
+├── src/openxam/core/     # Spec, plan, layer loop, model
+├── src/openxam/towers/   # One file per kind of tower: wan, vlm, action, unified
+├── src/openxam/signals/  # World targets and prediction heads
+├── experiments/          # The evaluator of each benchmark
+├── scripts/              # Training and preprocessing entry points
+├── docs/                 # Guides, design note and figures, plus EasyWAM's results and blog
+└── tests/                # Tests that run on a CPU; tests/gpu/ needs real weights
 ```
 
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+The EasyWAM architectures (Unified, MoT, MoT-Joint, MoT-IDM, Hidden; Wan2.2, Cosmos-Predict2.5, FLUX.2) and its benchmarks (LIBERO, LIBERO-Plus, LIBERO-Pro, RoboTwin, RoboDojo, RoboCasa365, VLABench) are still here under the `*_easywam_*` task names; EasyWAM's own numbers are in [docs/results/result.md](docs/results/result.md).
 
 ## License and credits
 
-OpenXAM is released under the [MIT License](LICENSE). It starts from [EasyWAM](https://github.com/OpenMOSS/EasyWAM) by OpenMOSS, imported once at commit `d7c7c5a`; OpenXAM does not follow EasyWAM as an upstream. Code origins and their licenses are listed in [NOTICE.md](NOTICE.md). Model weights are not part of this repository and carry their own licenses.
+OpenXAM is released under the [MIT License](LICENSE). It starts from [EasyWAM](https://github.com/OpenMOSS/EasyWAM) by OpenMOSS, imported once at commit `d7c7c5a`; OpenXAM does not follow EasyWAM as an upstream. Code origins and their licenses are listed in [NOTICE.md](NOTICE.md).
