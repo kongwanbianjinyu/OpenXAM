@@ -269,6 +269,9 @@ def test_a_new_target_is_one_class() -> None:
 def test_depth_target_with_a_local_estimator() -> None:
     from transformers import DepthAnythingConfig, DepthAnythingForDepthEstimation, Dinov2Config, DPTImageProcessor
 
+    # A very small estimator with random weights can come out constant, and then the last check
+    # below has nothing to see. A fixed seed gives one that responds to its input.
+    torch.manual_seed(0)
     with tempfile.TemporaryDirectory() as folder:
         backbone = Dinov2Config(hidden_size=16, num_hidden_layers=2, num_attention_heads=2, image_size=28,
                                 patch_size=14, out_features=["stage1", "stage2"], reshape_hidden_states=False)
