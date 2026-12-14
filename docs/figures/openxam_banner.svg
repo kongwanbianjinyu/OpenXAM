@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-label="OpenXAM: one codebase to build and compare X-Action robot models" font-family="Red Hat Display, Helvetica, Arial, sans-serif">
+<defs><linearGradient id="rb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e4002b"/><stop offset=".2" stop-color="#ff6a00"/><stop offset=".38" stop-color="#f2b400"/><stop offset=".55" stop-color="#1fa85a"/><stop offset=".72" stop-color="#00a3c4"/><stop offset=".86" stop-color="#2d6fe0"/><stop offset="1" stop-color="#9b3fc9"/></linearGradient></defs>
+<rect x="0" y="0" width="1200" height="300" rx="22" fill="#ffffff"/>
+<rect x="0" y="0" width="1200" height="300" rx="22" fill="none" stroke="#dcdee0" stroke-width="2"/>
+<rect x="0" y="0" width="14" height="300" rx="7" fill="#ba0c2f"/>
+<text x="70" y="150" font-size="104" font-weight="800" fill="#16181a" letter-spacing="-2">Open<tspan font-size="150" fill="url(#rb)" font-style="italic" dy="18">X</tspan><tspan dy="-18">AM</tspan></text>
+<text x="72" y="210" font-size="34" font-weight="600" fill="#2b2f33">One codebase to build and compare <tspan fill="#ba0c2f" font-weight="800">X</tspan>-Action robot models</text>
+<text x="72" y="256" font-size="22" fill="#585f64">backbone  +  X  +  action  ·  VLA and WAM in one design space</text>
+<g transform="translate(860,58)">
+<rect x="0" y="0" width="290" height="60" rx="14" fill="#2b2f33"/><text x="145" y="38" text-anchor="middle" font-size="22" font-weight="700" fill="#ffffff">Backbone</text>
+<rect x="0" y="76" width="290" height="60" rx="14" fill="#ffffff" stroke="url(#rb)" stroke-width="4"/><text x="145" y="115" text-anchor="middle" font-size="26" font-weight="800" fill="url(#rb)">X</text>
+<rect x="0" y="152" width="290" height="60" rx="14" fill="#ba0c2f"/><text x="145" y="190" text-anchor="middle" font-size="22" font-weight="700" fill="#ffffff">Action</text>
+</g>
+</svg>

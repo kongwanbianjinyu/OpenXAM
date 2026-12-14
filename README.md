@@ -1,8 +1,58 @@
+<p align="center">
+  <img src="docs/figures/openxam_banner.svg" alt="OpenXAM: one codebase to build and compare X-Action robot models" width="100%">
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-ba0c2f"></a>
+  <a href="#quick-start-install-train-evaluate"><img alt="Quick start" src="https://img.shields.io/badge/quick%20start-install%20%C2%B7%20train%20%C2%B7%20evaluate-2b2f33"></a>
+  <a href="docs/README.md"><img alt="Docs" src="https://img.shields.io/badge/docs-guides-5b6670"></a>
+</p>
+
 # OpenXAM
 
 **An open platform for X-Action Models.** X is the representation of the future world that a policy predicts along with the action: nothing at all (a VLA), future video (a WAM), features, geometry or motion. OpenXAM makes X, and how it is produced and used, a setting in a config file, so that two models can differ in one choice only.
 
-![The design space: a backbone, an optional world stream with its loss, and an action expert](docs/figures/design_space.png)
+<p align="center">
+  <img src="docs/figures/openxam_framework.svg" alt="The OpenXAM framework: the backbone on the left predicts X, shown as a large box in the middle holding the choices of X; the action expert on the right reads the backbone and, optionally, X" width="100%">
+</p>
+
+<p align="center"><sub>Every model is a backbone, a choice of X, and an action expert. Each colour is one kind of X; dashed chips are planned.</sub></p>
+
+## Quick start: install, train, evaluate
+
+```bash
+conda create -n openxam python=3.10 -y
+conda activate openxam
+pip install -U pip
+pip install torch==2.7.1 torchvision==0.22.1 --extra-index-url https://download.pytorch.org/whl/cu128
+pip install -e .
+```
+
+Prepare a [backbone](docs/instructions/backbone/README.md) and the [training data](docs/instructions/data/README.md). Then train and evaluate one model on LIBERO; a task combines a spec, a dataset and training settings:
+
+```bash
+# Wan2.2 models read the instruction through a cached text encoder; the Qwen3-VL models do not need this step
+python scripts/precompute_text_embeds.py task=libero_xam_action_only_wan22
+
+# 4 GPUs x 16 samples x 2 accumulated steps = 128 samples per optimizer step
+NPROC_PER_NODE=4 bash scripts/train_zero1.sh task=libero_xam_action_only_wan22 seed=0 batch_size=16 gradient_accumulation_steps=2
+
+python experiments/libero/run_libero_manager.py task=libero_xam_action_only_wan22 \
+    ckpt=<path/to/checkpoint.pt> EVALUATION.dataset_stats_path=<path/to/dataset_stats.json>
+```
+
+Tasks follow the specs: `libero_xam_<spec>`, for example `libero_xam_fastwam_wan22`, `libero_xam_jam_qwen3vl` or `libero_xam_signal_depth_wan22`. The recipe behind the numbers above is 20,000 steps at 128 samples per step, learning rate 1e-4 (the VLM tower at 1e-5), cosine schedule, bf16, colour jitter on the frames, an action chunk of 32 steps and 10 denoising steps. The Qwen3-VL models fit two 40 GB GPUs with `model.backbone.use_gradient_checkpointing=true`. Other benchmarks are in the [benchmark guides](docs/instructions/benchmark/README.md).
+
+Tests that need neither a GPU nor a simulator:
+
+```bash
+python -m pytest tests/test_core_spec.py tests/test_core_plan.py tests/test_hydra_configs.py      # the specs
+python -m pytest tests/test_parity_mot.py tests/test_parity_structures.py                        # same numbers as the EasyWAM classes
+python -m pytest tests/test_signals.py tests/test_vlm_tower.py tests/test_video_augmentation.py  # world losses, the VLM tower, augmentation
+python -m pytest tests/test_trainer_smoke.py tests/test_package_imports.py
+```
+
+**Checkpoints.** Trained checkpoints are planned for release on Hugging Face; none are published yet.
 
 ## Why
 
@@ -29,6 +79,9 @@ OpenXAM puts these choices into one design space, builds every model from the sa
 
 Published methods are settings of these choices:
 
+<details>
+<summary><b>Ten published methods as settings of the design space</b> (click to open)</summary>
+
 | Method | A | B | World stream (1 to 4) | Spec in `configs/xam/` | State |
 | --- | --- | --- | --- | --- | --- |
 | [π0](https://arxiv.org/abs/2410.24164)-style VLA ([figure](docs/figures/method_pi.svg)) | VLM | Shared attention | None | `vla_qwen3vl` (frozen), `action_only_qwen3vl` | Trained and evaluated |
@@ -41,6 +94,8 @@ Published methods are settings of these choices:
 | [FoMoVLA](https://arxiv.org/abs/2607.14739), [WM-Query](https://arxiv.org/abs/2610.19825) ([figure](docs/figures/method_query.svg)) | VLM | Any | Query tokens in the backbone; read after one pass | | 📋 |
 | [WM-MoT](https://arxiv.org/abs/2610.19825) ([figure](docs/figures/method_mot.svg)) | VLM | Any | Tokens held by an expert of their own | | 📋 |
 | [StarVLA](https://arxiv.org/abs/2604.05014)-π | VLM | Cross-attention, every layer | None | | 📋 |
+
+</details>
 
 The world representations, on one LIBERO clip:
 
@@ -123,9 +178,21 @@ LIBERO is 4 suites × 10 tasks × 50 episodes. Our LIBERO-Plus numbers are on th
 
 Next targets: JAM on Wan2.2 and on Qwen3.5, and the π and GR00T readouts of StarVLA. What each still needs is in the task list below.
 
+## How to extend it
+
+| To add | Write | No change to |
+| --- | --- | --- |
+| A method | A spec in `configs/xam/` and a task in `configs/task/` | Python |
+| A world representation | One target class in `src/openxam/signals/targets.py`, registered with `register_target` | The core and the towers |
+| A backbone | One file under `src/openxam/towers/` that implements the tower interface (`towers/base.py`) | The core and the losses |
+| A benchmark | A data config (LeRobot v3.0) and an evaluator under `experiments/<name>/` | The models |
+
 ## Where help is wanted
 
 Open an issue before you start on one of these, so that the spec can be agreed first. ✅ done · 🛠 in progress · 📋 open
+
+<details>
+<summary><b>Open tasks, with where to start and who owns them</b> (click to open)</summary>
 
 | Task | It unlocks | Start in | State | Owner |
 | --- | --- | --- | :---: | --- |
@@ -145,48 +212,7 @@ Open an issue before you start on one of these, so that the spec can be agreed f
 | RoboTwin 2.0 on the new core | A second benchmark | `configs/task/robotwin_xam_*` | 🛠 | kongwanbianjinyu |
 | New-core tasks for RoboDojo, RoboCasa365 and VLABench | More benchmarks | `configs/task/` | 🛠 | jackwiencek |
 
-## Quick start
-
-```bash
-conda create -n openxam python=3.10 -y
-conda activate openxam
-pip install -U pip
-pip install torch==2.7.1 torchvision==0.22.1 --extra-index-url https://download.pytorch.org/whl/cu128
-pip install -e .
-```
-
-Prepare a [backbone](docs/instructions/backbone/README.md) and the [training data](docs/instructions/data/README.md). Then train and evaluate one model on LIBERO; a task combines a spec, a dataset and training settings:
-
-```bash
-# Wan2.2 models read the instruction through a cached text encoder; the Qwen3-VL models do not need this step
-python scripts/precompute_text_embeds.py task=libero_xam_action_only_wan22
-
-# 4 GPUs x 16 samples x 2 accumulated steps = 128 samples per optimizer step
-NPROC_PER_NODE=4 bash scripts/train_zero1.sh task=libero_xam_action_only_wan22 seed=0 batch_size=16 gradient_accumulation_steps=2
-
-python experiments/libero/run_libero_manager.py task=libero_xam_action_only_wan22 \
-    ckpt=<path/to/checkpoint.pt> EVALUATION.dataset_stats_path=<path/to/dataset_stats.json>
-```
-
-Tasks follow the specs: `libero_xam_<spec>`, for example `libero_xam_fastwam_wan22`, `libero_xam_jam_qwen3vl` or `libero_xam_signal_depth_wan22`. The recipe behind the numbers above is 20,000 steps at 128 samples per step, learning rate 1e-4 (the VLM tower at 1e-5), cosine schedule, bf16, colour jitter on the frames, an action chunk of 32 steps and 10 denoising steps. The Qwen3-VL models fit two 40 GB GPUs with `model.backbone.use_gradient_checkpointing=true`. Other benchmarks are in the [benchmark guides](docs/instructions/benchmark/README.md).
-
-Tests that need neither a GPU nor a simulator:
-
-```bash
-python -m pytest tests/test_core_spec.py tests/test_core_plan.py tests/test_hydra_configs.py      # the specs
-python -m pytest tests/test_parity_mot.py tests/test_parity_structures.py                        # same numbers as the EasyWAM classes
-python -m pytest tests/test_signals.py tests/test_vlm_tower.py tests/test_video_augmentation.py  # world losses, the VLM tower, augmentation
-python -m pytest tests/test_trainer_smoke.py tests/test_package_imports.py
-```
-
-## How to extend it
-
-| To add | Write | No change to |
-| --- | --- | --- |
-| A method | A spec in `configs/xam/` and a task in `configs/task/` | Python |
-| A world representation | One target class in `src/openxam/signals/targets.py`, registered with `register_target` | The core and the towers |
-| A backbone | One file under `src/openxam/towers/` that implements the tower interface (`towers/base.py`) | The core and the losses |
-| A benchmark | A data config (LeRobot v3.0) and an evaluator under `experiments/<name>/` | The models |
+</details>
 
 ## Working agreements
 
